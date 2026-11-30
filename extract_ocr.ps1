@@ -1,8 +1,12 @@
 ﻿param (
-    [string]$FolderPath
+    [string]$FolderPath,
+    [string]$FileListPath
 )
 
-if (-not (Test-Path $FolderPath)) {
+$hasFileList = ($FileListPath -and (Test-Path -LiteralPath $FileListPath))
+$hasFolder = ($FolderPath -and (Test-Path -LiteralPath $FolderPath))
+
+if (-not $hasFileList -and -not $hasFolder) {
     Write-Output "{}"
     exit 0
 }
@@ -207,7 +211,17 @@ function Parse-Destinatario($text) {
 $results = @{}
 $extensions = @("*.jpg", "*.jpeg", "*.png", "*.pdf")
 
-$files = Get-ChildItem -Path $FolderPath -Include $extensions -Recurse -File -ErrorAction SilentlyContinue
+if ($hasFileList) {
+    $rawList = Get-Content -LiteralPath $FileListPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $files = @()
+    foreach ($p in $rawList) {
+        if ($p -and (Test-Path -LiteralPath $p)) {
+            $files += Get-Item -LiteralPath $p
+        }
+    }
+} else {
+    $files = Get-ChildItem -Path $FolderPath -Include $extensions -Recurse -File -ErrorAction SilentlyContinue
+}
 
 foreach ($file in $files) {
     try {

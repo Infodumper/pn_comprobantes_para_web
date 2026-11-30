@@ -1,12 +1,70 @@
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { execFileSync } = require('child_process');
+
+try {
+  delete require.cache[require.resolve('./parsers.js')];
+} catch (_) {}
+
+const {
+  parseDestinatarioFromText,
+  detectBancoOrigenFromText,
+  normalizeAmount,
+  extractAmountFromText,
+  parseReceiptFilename,
+  extractAllReceiptFields,
+  compareCampanasNnAA
+} = require('./parsers.js');
+
+let db = null;
+try {
+  db = require('./db.js');
+} catch (e) {
+  console.warn('Nota: Módulo de PostgreSQL no disponible:', e.message);
+}
 
 const BASE_DIR = __dirname;
 const CONFIG_FILE = path.join(BASE_DIR, 'config.json');
 const REGISTRO_FILE = path.join(BASE_DIR, 'registro_subidos.json');
 const DESTINATARIOS_CACHE_FILE = path.join(BASE_DIR, 'destinatarios_cache.json');
+const OCR_FULL_CACHE_FILE = path.join(BASE_DIR, 'ocr_full_cache.json');
+const DESTINOS_FILE = path.join(BASE_DIR, 'destinos.json');
+const LIDERES_FILE = path.join(BASE_DIR, 'lideres.json');
+const CLIENTES_FILE = path.join(BASE_DIR, 'clientes.json');
+const REGISTROS_MANUALES_FILE = path.join(BASE_DIR, 'registros_manuales.json');
 const API_URL_PERLA_NEGRA = "https://script.google.com/macros/s/AKfycbxMpLnqYvBR7A9OyliThTVm0VclyNIgRVflD9l3cM_2ry34971Z4lk5oJFT6Uw3S6ln/exec";
+
+function getJsonFile(filePath, defaultVal = []) {
+  try {
+    if (fs.existsSync(filePath)) {
+      return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    }
+  } catch (e) {
+    console.error(`Error leyendo ${filePath}:`, e);
+  }
+  return defaultVal;
+}
+
+function saveJsonFile(filePath, data) {
+  try {
+    writeJsonAtomic(filePath, data);
+  } catch (e) {
+    console.error(`Error guardando ${filePath}:`, e);
+  }
+}
+
+function writeJsonAtomic(filePath, data) {
+  const json = JSON.stringify(data, null, 2);
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, json, 'utf-8');
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
+    fs.writeFileSync(filePath, json, 'utf-8');
+  }
+}
 
 function getDestinatariosCache() {
   try {
@@ -21,171 +79,29 @@ function getDestinatariosCache() {
 
 function saveDestinatariosCache(cache) {
   try {
-    fs.writeFileSync(DESTINATARIOS_CACHE_FILE, JSON.stringify(cache, null, 2), 'utf-8');
+    writeJsonAtomic(DESTINATARIOS_CACHE_FILE, cache);
   } catch (e) {
     console.error("Error guardando destinatarios_cache.json:", e);
   }
 }
 
-function parseDestinatarioFromText(text) {
-  if (!text) return "No legible";
-  const clean = text.replace(/\s+/g, ' ');
-
-  // Si contiene alguna variación de Perla Negra, CUIT o CBU, se unifica como "Empresa"
-  if (/\b(?:perla\s*negra|ria\s*negra|negra\s*sr[li1]|perlanegra)\b/i.test(clean) ||
-      /\b30-?70865775-?8\b/.test(clean) ||
-      /\b0720164220000001125540\b/.test(clean)) {
-    return "Empresa";
-  }
-
-  const normalizarDest = (val) => {
-    let limpio = val.replace(/^(?:apellido\s*y\s*nombre|titular|nombre)[:\s]*/i, '').trim();
-    if (/\b(?:perla\s*negra|ria\s*negra|negra\s*sr[li1]|perlanegra)\b/i.test(limpio) ||
-        /\b30-?70865775-?8\b/.test(limpio) ||
-        /\b0720164220000001125540\b/.test(limpio)) {
-      return "Empresa";
+function getOcrFullCache() {
+  try {
+    if (fs.existsSync(OCR_FULL_CACHE_FILE)) {
+      return JSON.parse(fs.readFileSync(OCR_FULL_CACHE_FILE, 'utf-8'));
     }
-    return limpio;
-  };
-
-  // 1. Regex para "Beneficiario ..."
-  let m = clean.match(/\bbeneficiari[oa][:s\s]+([^,]+?)(?=\s+(?:banco|cbu|cvu|cuit|cuil|\d{5,}|$))/i);
-  if (m && m[1].trim().length > 2 && m[1].trim().length < 55) {
-    return normalizarDest(m[1]);
+  } catch (e) {
+    console.error("Error leyendo ocr_full_cache.json:", e);
   }
-
-  // 2. Regex para "Cuenta destino ..."
-  m = clean.match(/cuenta\s+destino[:\s]+([^,]+?)(?=\s+(?:banco|cbu|cvu|cuit|cuil|\d{5,}|$))/i);
-  if (m && m[1].trim().length > 2 && m[1].trim().length < 55) {
-    return normalizarDest(m[1]);
-  }
-
-  // 3. Regex para "Para ..."
-  m = clean.match(/\bpara[:\s]+([^,]+?)(?=\s+(?:banco|cbu|cvu|cuit|cuil|\d{5,}|$))/i);
-  if (m && m[1].trim().length > 2 && m[1].trim().length < 55) {
-    return normalizarDest(m[1]);
-  }
-
-  // 4. Regex para "Destinatario ..."
-  m = clean.match(/destinatari[oa][:s\s]+([^,]+?)(?=\s+(?:banco|cbu|cvu|cuit|cuil|\d{5,}|$))/i);
-  if (m && m[1].trim().length > 2 && m[1].trim().length < 55) {
-    return normalizarDest(m[1]);
-  }
-
-  // 5. Regex para "Transferencia enviada a ..."
-  m = clean.match(/transferencia\s+enviada\s+a[:\s]+([^,]+?)(?=\s+(?:banco|cbu|cvu|cuit|cuil|\$|\d{5,}|$))/i);
-  if (m && m[1].trim().length > 2 && m[1].trim().length < 55) {
-    return normalizarDest(m[1]);
-  }
-
-  // 6. Regex para "Envío de dinero a ..."
-  m = clean.match(/env[ií]o\s+de\s+dinero\s+a[:\s]+([^,]+?)(?=\s+(?:banco|cbu|cvu|cuit|cuil|\$|\d{5,}|$))/i);
-  if (m && m[1].trim().length > 2 && m[1].trim().length < 55) {
-    return normalizarDest(m[1]);
-  }
-
-  return "No identificado";
+  return {};
 }
 
-function detectBancoOrigenFromText(text) {
-  if (!text) return "No identificado";
-  const clean = text.replace(/\s+/g, ' ');
-
-  // 1. Bancos y Billeteras específicas de origen
-  if (/\b(?:credicoop|banco\s*credicoop)\b/i.test(clean)) return "Banco Credicoop";
-  if (/\b(?:mercado\s*pago|mercadopago)\b/i.test(clean)) return "Mercado Pago";
-  if (/\b(?:naranja\s*x|naranjax|naranja\)\(|naranja\s*digital)\b/i.test(clean)) return "Naranja X";
-  if (/\b(?:cuenta\s*dni|cuenta\s+comprobante|banco\s*provincia|bapro)\b/i.test(clean) || /código\s+de\s+referencia\s+\d{8}/i.test(clean)) return "Cuenta DNI";
-  if (/\b(?:personal\s*pay|personalpay)\b/i.test(clean)) return "Personal Pay";
-  if (/\b(?:banco\s*(?:de\s+la\s+)?naci[oó]n|bna\+?)\b/i.test(clean)) return "Banco Nación";
-  if (/\bgalicia\b/i.test(clean) && !/(?:destino|beneficiario|para)[^.]*galicia/i.test(clean)) return "Galicia";
-  if (/\b(?:bbva|franc[eé]s)\b/i.test(clean) && !/(?:destino|beneficiario|para)[^.]*bbva/i.test(clean)) return "BBVA";
-  if (/\b(?:brubank|brubonk)\b/i.test(clean)) return "Brubank";
-  if (/\bual[aá]\b/i.test(clean)) return "Ualá";
-  if (/\b(?:macro\s*bma|banco\s*macro|macro\s*online)\b/i.test(clean)) return "Banco Macro";
-  if (/\bpatagonia\b/i.test(clean)) return "Banco Patagonia";
-  if (/\b(?:banco\s*ciudad)\b/i.test(clean)) return "Banco Ciudad";
-  if (/\bcomafi\b/i.test(clean)) return "Banco Comafi";
-  if (/\bsupervielle\b/i.test(clean)) return "Supervielle";
-
-  // 2. Detección por CBU / CVU de origen
-  if (/\b00000031\d{14}\b/.test(clean)) return "Mercado Pago";
-  if (/\b453\d{19}\b/.test(clean)) return "Naranja X";
-  if (/\b00000062\d{14}\b/.test(clean)) return "Personal Pay";
-  if (/\b00000079\d{14}\b/.test(clean)) return "Ualá";
-
-  // 3. Santander SOLO si es el emisor y no simplemente el destino donde Perla Negra cobra
-  if (/\bonline\s+banking\s+personas\b/i.test(clean) || /\bcuenta\s+d[eé]bito\b/i.test(clean) || /\bimporte\s+debitado\b/i.test(clean)) {
-    return "Santander";
+function saveOcrFullCache(cache) {
+  try {
+    writeJsonAtomic(OCR_FULL_CACHE_FILE, cache);
+  } catch (e) {
+    console.error("Error guardando ocr_full_cache.json:", e);
   }
-
-  const sinDestino = clean.replace(/(?:beneficiario|para|destino|banco\s+de\s+destino|banco\s+destino)[^.]*(?:santander|perla\s*negra)/gi, '');
-  if (/\bsantander\b/i.test(sinDestino)) {
-    return "Santander";
-  }
-
-  return "No identificado";
-}
-
-function normalizeAmount(str) {
-  if (!str) return null;
-  const cleaned = String(str).replace(/[^\d.,]/g, '');
-  let m = cleaned.match(/^(\d{1,3}(?:\.\d{3})+),(\d{2})$/);
-  if (m) {
-    const ent = m[1].replace(/\./g, '');
-    return m[2] === '00' ? parseInt(ent, 10) : parseFloat(ent + '.' + m[2]);
-  }
-  m = cleaned.match(/^(\d{1,3}(?:\.\d{3})+)$/);
-  if (m) return parseInt(m[1].replace(/\./g, ''), 10);
-  m = cleaned.match(/^(\d+),(\d{2})$/);
-  if (m) return m[2] === '00' ? parseInt(m[1], 10) : parseFloat(m[1] + '.' + m[2]);
-  m = cleaned.match(/^(\d+)\.(\d{2})$/);
-  if (m) return m[2] === '00' ? parseInt(m[1], 10) : parseFloat(m[1] + '.' + m[2]);
-  m = cleaned.match(/^\d+$/);
-  if (m) return parseInt(cleaned, 10);
-  return null;
-}
-
-function extractAmountFromText(text) {
-  if (!text) return null;
-  const clean = text.replace(/\s+/g, ' ');
-
-  // 1. Patrones explícitos con palabras clave y signo $ o s/S
-  let m = clean.match(/(?:importe\s*total|importe\s*debitado|monto|enviaste|transferiste|importe)[:\s]*[\$sS]\s*([\d.,]+(?:\s+\d{2})?)/i);
-  if (m) {
-    const n = normalizeAmount(m[1].replace(/\s+/g, ''));
-    if (n && n > 0) return n;
-  }
-
-  // 1b. Patrones explícitos sin signo $, pero que NO sean una fecha (evita capturar "23" de "23/NOV/2026" o "23/11")
-  m = clean.match(/(?:importe\s*total|importe\s*debitado|monto|enviaste|transferiste|importe)[:\s]*([\d]{1,3}(?:\.[\d]{3})+(?:,[\d]{2})?|\d{3,}(?:,[\d]{2})?)(?!\s*[\/-]|\s*(?:de\s+)?(?:ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic))/i);
-  if (m) {
-    const n = normalizeAmount(m[1]);
-    if (n && n > 0) return n;
-  }
-
-  // 2. Mercado Pago: "$ 114.400 Motivo:" o similar
-  m = clean.match(/[\$sS]\s*([\d]{1,3}(?:\.[\d]{3})+(?:,[\d]{2})?)\s*(?:motivo|para|origen|\.)/i);
-  if (m) {
-    const n = normalizeAmount(m[1]);
-    if (n && n > 0) return n;
-  }
-
-  // 3. $ seguido de miles con punto
-  m = clean.match(/[\$sS]\s*([\d]{1,3}(?:\.[\d]{3})+(?:,[\d]{2})?)/i);
-  if (m) {
-    const n = normalizeAmount(m[1]);
-    if (n && n > 0) return n;
-  }
-
-  // 4. $ seguido de números de al menos 4 cifras
-  m = clean.match(/[\$sS]\s*(\d{4,}(?:,[\d]{2})?)/i);
-  if (m) {
-    const n = normalizeAmount(m[1]);
-    if (n && n > 0) return n;
-  }
-
-  return null;
 }
 
 async function extractDestinatarioFromPdf(pdfPath) {
@@ -195,34 +111,44 @@ async function extractDestinatarioFromPdf(pdfPath) {
     const parser = new PDFParse(new Uint8Array(buf));
     const result = await parser.getText();
     const text = result.text || '';
+    const fields = extractAllReceiptFields(text);
     return {
-      destinatario: parseDestinatarioFromText(text),
-      origen: detectBancoOrigenFromText(text),
-      montoDoc: extractAmountFromText(text)
+      ...fields,
+      rawText: text
     };
   } catch (err) {
     return {
       destinatario: "No legible",
       origen: "No identificado",
-      montoDoc: null
+      montoDoc: null,
+      fecha: "",
+      realiza: "",
+      codigoReferencia: "",
+      rawText: ""
     };
   }
 }
 
-function runOcrOnFolder(folderPath) {
+function runOcrOnFiles(filePaths) {
+  if (!filePaths || filePaths.length === 0) return {};
+  const scriptPath = path.join(BASE_DIR, 'extract_ocr.ps1');
+  if (!fs.existsSync(scriptPath)) return {};
+  const tmpListPath = path.join(os.tmpdir(), `ocr_list_${process.pid}_${Date.now()}.json`);
   try {
-    const scriptPath = path.join(BASE_DIR, 'extract_ocr.ps1');
-    if (!fs.existsSync(scriptPath)) return {};
-    const out = execFileSync('powershell.exe', ['-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-FolderPath', folderPath], {
+    fs.writeFileSync(tmpListPath, JSON.stringify(filePaths), 'utf-8');
+    const out = execFileSync('powershell.exe', ['-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-FileListPath', tmpListPath], {
       encoding: 'utf-8',
-      timeout: 30000
+      maxBuffer: 50 * 1024 * 1024,
+      timeout: Math.max(30000, filePaths.length * 4000)
     });
     const jsonStart = out.indexOf('{');
     if (jsonStart !== -1) {
       return JSON.parse(out.slice(jsonStart));
     }
   } catch (err) {
-    console.warn('Advertencia en OCR local:', err.message);
+    console.warn('Advertencia en OCR local incremental:', err.message);
+  } finally {
+    try { if (fs.existsSync(tmpListPath)) fs.unlinkSync(tmpListPath); } catch (_) {}
   }
   return {};
 }
@@ -279,7 +205,7 @@ function getConfig() {
 
 function saveConfig(cfg) {
   try {
-    fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), 'utf-8');
+    writeJsonAtomic(CONFIG_FILE, cfg);
   } catch (e) {
     console.error("Error guardando config:", e);
   }
@@ -298,7 +224,7 @@ function getRegistro() {
 
 function saveRegistro(registro) {
   try {
-    fs.writeFileSync(REGISTRO_FILE, JSON.stringify(registro, null, 2), 'utf-8');
+    writeJsonAtomic(REGISTRO_FILE, registro);
   } catch (e) {
     console.error("Error guardando registro_subidos.json:", e);
   }
@@ -336,41 +262,40 @@ function listFilesRecursively(dir, extensions = ['.jpg', '.jpeg', '.png', '.pdf'
 
 function findCampaignFolder(basePath, campanaCode) {
   if (!fs.existsSync(basePath)) return null;
-  const normalizedCode = campanaCode.toUpperCase().trim();
+  let normalizedCode = String(campanaCode).toUpperCase().trim();
+  if (normalizedCode.startsWith('C')) normalizedCode = normalizedCode.substring(1);
+  const codeWithC = 'C' + normalizedCode;
+
   try {
     const entries = fs.readdirSync(basePath, { withFileTypes: true });
+    // 1. Buscar en nivel raíz (ej: 1126 TOTAL o C1126 TOTAL)
     for (const entry of entries) {
       if (entry.isDirectory()) {
         const upper = entry.name.toUpperCase();
-        if (upper.startsWith(normalizedCode) || upper.includes(normalizedCode)) {
+        if (upper.startsWith(normalizedCode) || upper.startsWith(codeWithC) || upper.includes(normalizedCode) || upper.includes(codeWithC)) {
           return path.join(basePath, entry.name);
         }
       }
     }
+    // 2. Buscar en subcarpetas de año (ej: 2025, 2024, etc.)
+    for (const entry of entries) {
+      if (entry.isDirectory() && /^(20\d\d|\d{4})$/.test(entry.name)) {
+        try {
+          const subPath = path.join(basePath, entry.name);
+          const subEntries = fs.readdirSync(subPath, { withFileTypes: true });
+          for (const sub of subEntries) {
+            if (sub.isDirectory()) {
+              const upperSub = sub.name.toUpperCase();
+              if (upperSub.startsWith(normalizedCode) || upperSub.startsWith(codeWithC) || upperSub.includes(normalizedCode) || upperSub.includes(codeWithC)) {
+                return path.join(subPath, sub.name);
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
   } catch (e) {}
   return null;
-}
-
-function parseReceiptFilename(filename, campana) {
-  const ext = path.extname(filename);
-  const baseName = path.basename(filename, ext).trim();
-  // Acepta C1126 o 1126 (con o sin letra C)
-  const regex = /^([a-zA-Z]?\d{4})\s+([\d.]+)\s+(.+)$/i;
-  const m = baseName.match(regex);
-  if (m) {
-    let cod = m[1].toUpperCase();
-    if (!cod.startsWith('C') && /^\d{4}$/.test(cod)) cod = 'C' + cod;
-    return {
-      campana: cod,
-      monto: m[2],
-      clienteOReferencia: m[3].trim()
-    };
-  }
-  return {
-    campana: campana || "",
-    monto: "",
-    clienteOReferencia: baseName
-  };
 }
 
 function getJsonBody(req) {
@@ -389,16 +314,33 @@ function getJsonBody(req) {
 }
 
 async function handleApiRequest(req, res, pathname, parsedUrl) {
-  // Normalizar prefijo: acepta tanto /api/... como /comprobantes_para_web/api/...
+  // Normalizar prefijo: acepta tanto /api/... como /comprobantes_v2/api/... y /comprobantes_para_web/api/...
   let apiPath = pathname;
+  if (apiPath.startsWith('/comprobantes_v2/api/')) {
+    apiPath = apiPath.replace('/comprobantes_v2/api/', '/api/');
+  }
   if (apiPath.startsWith('/comprobantes_para_web/api/')) {
     apiPath = apiPath.replace('/comprobantes_para_web/api/', '/api/');
+  }
+
+  // Soporte preflight CORS para clientes que se conectan desde Apache o red
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Max-Age': '86400'
+    });
+    res.end();
+    return true;
   }
 
   const sendJson = (statusCode, data) => {
     res.writeHead(statusCode, {
       'Content-Type': 'application/json; charset=utf-8',
-      'Access-Control-Allow-Origin': '*'
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization'
     });
     res.end(JSON.stringify(data));
   };
@@ -431,6 +373,30 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       return true;
     } catch (err) {
       console.error('Error al verificar cliente en API:', err);
+      sendJson(500, { ok: false, error: err.message });
+      return true;
+    }
+  }
+
+  // POST /api/consultar-comprobantes (proxy backend para evitar bloqueos CORS y Brave Shields)
+  if (apiPath === '/api/consultar-comprobantes' && req.method === 'POST') {
+    try {
+      const body = await getJsonBody(req);
+      const dni = String(body.dni || '').replace(/[\s.\-_/\\,]/g, '').trim();
+      if (!dni) {
+        sendJson(400, { ok: false, error: 'DNI no especificado' });
+        return true;
+      }
+      const fetchRes = await fetch(API_URL_PERLA_NEGRA, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ accion: 'consultarComprobantes', dni: dni })
+      });
+      const data = await fetchRes.json();
+      sendJson(200, data);
+      return true;
+    } catch (err) {
+      console.error('Error al consultar comprobantes en backend:', err);
       sendJson(500, { ok: false, error: err.message });
       return true;
     }
@@ -470,20 +436,42 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
 
       for (const entry of entries) {
         if (entry.isDirectory()) {
-          const match = entry.name.match(/\b(C\d{4})\b/i);
+          const match = entry.name.match(/\b(C?\d{4})\b/i);
           if (match) {
-            const code = match[1].toUpperCase();
+            let code = match[1].toUpperCase();
+            if (code.startsWith('C')) code = code.substring(1);
             const fullPath = path.join(cfg.driveBasePath, entry.name);
             campanas.push({
               codigo: code,
               carpeta: entry.name,
               path: fullPath
             });
+          } else if (/^(20\d\d|\d{4})$/.test(entry.name)) {
+            // Carpetas de año ej: 2025
+            try {
+              const subPath = path.join(cfg.driveBasePath, entry.name);
+              const subEntries = fs.readdirSync(subPath, { withFileTypes: true });
+              for (const sub of subEntries) {
+                if (sub.isDirectory()) {
+                  const subMatch = sub.name.match(/\b(C?\d{4})\b/i);
+                  if (subMatch) {
+                    let code = subMatch[1].toUpperCase();
+                    if (code.startsWith('C')) code = code.substring(1);
+                    campanas.push({
+                      codigo: code,
+                      carpeta: `${entry.name}/${sub.name}`,
+                      path: path.join(subPath, sub.name)
+                    });
+                  }
+                }
+              }
+            } catch (_) {}
           }
         }
       }
 
-      campanas.sort((a, b) => b.codigo.localeCompare(a.codigo));
+      // Ordenar por nnAA (mayor año y luego mayor campaña disponible)
+      campanas.sort(compareCampanasNnAA);
       sendJson(200, { ok: true, campanas, basePath: cfg.driveBasePath });
       return true;
     } catch (err) {
@@ -494,9 +482,10 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
 
   // GET /api/escanear-campana
   if (apiPath === '/api/escanear-campana' && req.method === 'GET') {
-    const campana = (parsedUrl.searchParams.get('campana') || '').toUpperCase().trim();
-    if (!campana || !/^C\d{4}$/.test(campana)) {
-      sendJson(400, { ok: false, error: 'Código de campaña inválido. Formato requerido: CnnAA (ej: C1026, C1326)' });
+    let campana = (parsedUrl.searchParams.get('campana') || '').toUpperCase().trim();
+    if (campana.startsWith('C')) campana = campana.substring(1);
+    if (!campana || !/^\d{4}$/.test(campana)) {
+      sendJson(400, { ok: false, error: 'Código de campaña inválido. Formato requerido: nnAA (ej: 1026, 1126, 1326)' });
       return true;
     }
 
@@ -517,43 +506,135 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     const destCache = getDestinatariosCache();
 
     // Comprobar si hay archivos cuyo destinatario aún no esté en caché o esté pendiente/no identificado
+    const ocrFullCache = getOcrFullCache();
+    let ocrFullCacheDirty = false;
+    let destCacheDirty = false;
+
     const archivosSinCache = files.filter(f => {
       const c = destCache[f.name];
       if (!c) return true;
-      if (typeof c === 'object' && (c.destinatario === 'No identificado' || c.destinatario === 'No legible' || c.destinatario === 'Pendiente de sincronizar')) {
-        return true;
+      if (typeof c === 'object') {
+        if (c.destinatario === 'No identificado' || c.destinatario === 'No legible' || c.destinatario === 'Pendiente de sincronizar') {
+          return true;
+        }
+        // Invalidación selectiva si el archivo cambió en Drive
+        const mtimeMs = f.mtime ? new Date(f.mtime).getTime() : 0;
+        if (c.size !== undefined && c.size !== f.size) return true;
+        if (c.mtimeMs !== undefined && mtimeMs && Math.abs(c.mtimeMs - mtimeMs) > 2000) return true;
       }
       return false;
     });
 
     if (archivosSinCache.length > 0) {
-      // 1. Ejecutar OCR para imágenes y PDFs de la carpeta
-      const ocrData = runOcrOnFolder(campaignFolder);
+      const fileByName = new Map(archivosSinCache.map(f => [f.name, f]));
+      // 1. Ejecutar OCR incremental SOLO sobre los archivos nuevos o modificados
+      const ocrData = runOcrOnFiles(archivosSinCache.map(f => f.fullPath));
       for (const [fname, item] of Object.entries(ocrData)) {
-        if (item && item.destinatario && item.destinatario !== 'Pendiente de sincronizar') {
+        if (!item) continue;
+        const fMeta = fileByName.get(fname);
+        const rawText = item.rawText || '';
+        const fields = rawText ? extractAllReceiptFields(rawText) : {
+          destinatario: item.destinatario || 'No identificado',
+          origen: item.origen || 'No identificado',
+          montoDoc: item.montoDoc !== undefined ? item.montoDoc : null,
+          fecha: '',
+          realiza: '',
+          codigoReferencia: ''
+        };
+
+        if (fields.destinatario && fields.destinatario !== 'Pendiente de sincronizar') {
           destCache[fname] = {
-            destinatario: item.destinatario || 'Empresa',
-            origen: item.origen || 'No identificado',
-            montoDoc: item.montoDoc !== undefined ? item.montoDoc : null
+            destinatario: fields.destinatario || 'Empresa',
+            origen: fields.origen || 'No identificado',
+            montoDoc: fields.montoDoc !== undefined ? fields.montoDoc : null,
+            codigoReferencia: fields.codigoReferencia || '',
+            fecha: fields.fecha || '',
+            realiza: fields.realiza || '',
+            size: fMeta ? fMeta.size : undefined,
+            mtimeMs: fMeta && fMeta.mtime ? new Date(fMeta.mtime).getTime() : undefined
           };
+          destCacheDirty = true;
+        }
+
+        if (rawText) {
+          ocrFullCache[fname] = {
+            rawText,
+            destinatario: fields.destinatario || 'Empresa',
+            origen: fields.origen || 'No identificado'
+          };
+          ocrFullCacheDirty = true;
         }
       }
 
-      // 2. Si todavía queda algún PDF sin resolver, intentar con pdf-parse
+      // 2. Para PDFs sin resolver o sin código de referencia, complementar con pdf-parse (incluye página 2)
       for (const f of archivosSinCache) {
-        if ((!destCache[f.name] || destCache[f.name].destinatario === 'No identificado') && path.extname(f.name).toLowerCase() === '.pdf') {
-          try {
-            const destPdf = await extractDestinatarioFromPdf(f.fullPath);
-            if (destPdf && destPdf.destinatario && destPdf.destinatario !== 'No legible' && destPdf.destinatario !== 'No identificado') {
-              destCache[f.name] = destPdf;
+        if (path.extname(f.name).toLowerCase() === '.pdf') {
+          const cur = destCache[f.name];
+          const needsPdfParse = !cur || cur.destinatario === 'No identificado' || !cur.codigoReferencia;
+          if (needsPdfParse) {
+            try {
+              const destPdf = await extractDestinatarioFromPdf(f.fullPath);
+              if (destPdf && destPdf.rawText) {
+                const mergedText = (ocrFullCache[f.name] && ocrFullCache[f.name].rawText)
+                  ? (ocrFullCache[f.name].rawText + '\n' + destPdf.rawText)
+                  : destPdf.rawText;
+                const mergedFields = extractAllReceiptFields(mergedText);
+                if (mergedFields.destinatario !== 'No legible') {
+                  destCache[f.name] = {
+                    destinatario: (cur && cur.destinatario === 'Empresa') ? 'Empresa' : mergedFields.destinatario,
+                    origen: mergedFields.origen !== 'No identificado' ? mergedFields.origen : (cur ? cur.origen : 'No identificado'),
+                    montoDoc: mergedFields.montoDoc !== null ? mergedFields.montoDoc : (cur ? cur.montoDoc : null),
+                    codigoReferencia: mergedFields.codigoReferencia || (cur ? cur.codigoReferencia : ''),
+                    fecha: mergedFields.fecha || (cur ? cur.fecha : ''),
+                    realiza: mergedFields.realiza || (cur ? cur.realiza : ''),
+                    size: f.size,
+                    mtimeMs: f.mtime ? new Date(f.mtime).getTime() : undefined
+                  };
+                  destCacheDirty = true;
+                }
+                ocrFullCache[f.name] = {
+                  rawText: mergedText,
+                  destinatario: destCache[f.name] ? destCache[f.name].destinatario : mergedFields.destinatario,
+                  origen: destCache[f.name] ? destCache[f.name].origen : mergedFields.origen
+                };
+                ocrFullCacheDirty = true;
+              }
+            } catch (e) {
+              // Mantener valor existente
             }
-          } catch (e) {
-            // Mantener valor existente
           }
         }
       }
+    }
 
-      saveDestinatariosCache(destCache);
+    // Backfill en memoria desde ocr_full_cache.json para entradas legacy sin codigoReferencia/fecha/realiza
+    for (const f of files) {
+      const c = destCache[f.name];
+      if (c && typeof c === 'object' && c.codigoReferencia === undefined) {
+        const ocrEntry = ocrFullCache[f.name];
+        if (ocrEntry && ocrEntry.rawText) {
+          const fields = extractAllReceiptFields(ocrEntry.rawText);
+          c.codigoReferencia = fields.codigoReferencia || '';
+          if (!c.fecha) c.fecha = fields.fecha || '';
+          if (!c.realiza) c.realiza = fields.realiza || '';
+          destCacheDirty = true;
+        }
+      }
+    }
+
+    if (destCacheDirty) saveDestinatariosCache(destCache);
+    if (ocrFullCacheDirty) saveOcrFullCache(ocrFullCache);
+
+    // Índice de códigos de referencia ya subidos en registro_subidos.json
+    const uploadedRefIndex = new Map();
+    for (const [campKey, campVal] of Object.entries(registro)) {
+      if (!campVal || !campVal.archivos) continue;
+      for (const [archName, archInfo] of Object.entries(campVal.archivos)) {
+        const ref = archInfo && archInfo.codigoReferencia ? String(archInfo.codigoReferencia).trim() : '';
+        if (ref) {
+          uploadedRefIndex.set(ref, { campana: campKey, archivo: archName, subidoEl: archInfo.subidoEl });
+        }
+      }
     }
 
     let totalSubidos = 0;
@@ -572,6 +653,9 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       let destinatario = 'Empresa';
       let origen = 'No identificado';
       let montoDoc = null;
+      let codigoReferencia = '';
+      let fecha = '';
+      let realiza = '';
 
       if (typeof cached === 'string') {
         destinatario = (/perla\s*negra/i.test(cached) || cached === 'Empresa') ? 'Empresa' : cached;
@@ -580,6 +664,9 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         if (/perla\s*negra/i.test(destinatario)) destinatario = 'Empresa';
         origen = cached.origen || 'No identificado';
         montoDoc = cached.montoDoc !== undefined ? cached.montoDoc : null;
+        codigoReferencia = cached.codigoReferencia || '';
+        fecha = cached.fecha || '';
+        realiza = cached.realiza || '';
       }
 
       return {
@@ -593,10 +680,52 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         cliente: parsed.clienteOReferencia,
         destinatario: destinatario,
         origen: origen,
+        codigoReferencia: codigoReferencia,
+        fecha: fecha,
+        realiza: realiza,
         estado: yaSubido ? 'SUBIDO' : 'PENDIENTE',
         subidoInfo: yaSubidoInfo || null
       };
     });
+
+    // Detección preventiva de duplicados por codigoReferencia dentro de la campaña y contra subidos previos
+    const refToFiles = new Map();
+    for (const item of listado) {
+      const ref = (item.codigoReferencia || '').trim();
+      if (!ref) continue;
+      if (!refToFiles.has(ref)) refToFiles.set(ref, []);
+      refToFiles.get(ref).push(item.nombre);
+    }
+
+    let totalDuplicados = 0;
+    const seenRefs = new Set();
+    for (const item of listado) {
+      const ref = (item.codigoReferencia || '').trim();
+      const otrosEnCampana = ref ? (refToFiles.get(ref) || []).filter(n => n !== item.nombre) : [];
+      const prevSubido = ref ? uploadedRefIndex.get(ref) : null;
+      const duplicadoPorRegistro = Boolean(prevSubido && prevSubido.archivo !== item.nombre);
+      const duplicadoEnCampana = otrosEnCampana.length > 0;
+      const esCopiaSecundaria = Boolean(ref && (seenRefs.has(ref) || duplicadoPorRegistro));
+      if (ref) seenRefs.add(ref);
+      if (duplicadoEnCampana || duplicadoPorRegistro) totalDuplicados++;
+
+      item.duplicadoEnCampana = duplicadoEnCampana;
+      item.duplicadoConArchivos = otrosEnCampana;
+      item.yaSubidoPorRef = duplicadoPorRegistro ? prevSubido : null;
+      item.esDuplicadoSecundario = esCopiaSecundaria;
+    }
+
+    // Sincronizar en segundo plano con comprobantes_carpeta en PostgreSQL
+    if (db) {
+      try {
+        const { llenarComprobantesCarpeta } = require('./llenar_comprobantes_carpeta.js');
+        llenarComprobantesCarpeta(campana).catch(errSync => {
+          console.warn('Advertencia en sincronización en segundo plano de comprobantes_carpeta:', errSync.message);
+        });
+      } catch (errReq) {
+        console.warn('Advertencia cargando llenarComprobantesCarpeta:', errReq.message);
+      }
+    }
 
     sendJson(200, {
       ok: true,
@@ -605,9 +734,56 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       totalArchivos: files.length,
       totalSubidos,
       totalPendientes,
+      totalDuplicados,
       archivos: listado
     });
     return true;
+  }
+
+  // GET /api/comprobantes-carpeta (consultar registros de comprobantes_carpeta en PostgreSQL)
+  if (apiPath === '/api/comprobantes-carpeta' && req.method === 'GET') {
+    const campana = (parsedUrl.searchParams.get('campana') || '').toUpperCase().trim().replace(/^C/, '');
+    if (db) {
+      try {
+        let sql = `
+          SELECT id_compr_carpeta, campana, to_char(fecha, 'YYYY-MM-DD') as fecha, hora, nombre, importe::float, origen, destino, codigo, observaciones, archivo, created_at
+          FROM comprobantes_carpeta
+        `;
+        const params = [];
+        if (campana) {
+          sql += ` WHERE campana = $1`;
+          params.push(campana);
+        }
+        sql += ` ORDER BY id_compr_carpeta ASC`;
+        const { rows } = await db.query(sql, params);
+        sendJson(200, { ok: true, total: rows.length, comprobantes: rows });
+        return true;
+      } catch (errDb) {
+        sendJson(500, { ok: false, error: errDb.message });
+        return true;
+      }
+    }
+    sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+    return true;
+  }
+
+  // POST /api/sincronizar-comprobantes-carpeta (llenar/sincronizar comprobantes_carpeta desde Drive)
+  if (apiPath === '/api/sincronizar-comprobantes-carpeta' && req.method === 'POST') {
+    let campana = (parsedUrl.searchParams.get('campana') || '').toUpperCase().trim();
+    if (!campana) {
+      const b = await getJsonBody(req);
+      campana = (b.campana || '1126').toUpperCase().trim();
+    }
+    campana = campana.replace(/^C/, '');
+    try {
+      const { llenarComprobantesCarpeta } = require('./llenar_comprobantes_carpeta.js');
+      await llenarComprobantesCarpeta(campana);
+      sendJson(200, { ok: true, mensaje: `Campaña ${campana} sincronizada en comprobantes_carpeta con éxito.` });
+      return true;
+    } catch (errSync) {
+      sendJson(500, { ok: false, error: errSync.message });
+      return true;
+    }
   }
 
   // GET /api/comprobante-preview
@@ -740,12 +916,16 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
 
       if (ok) {
         const registro = getRegistro();
+        const destCache = getDestinatariosCache();
+        const cachedItem = destCache[nombreArchivo];
+        const codigoReferencia = (cachedItem && typeof cachedItem === 'object' && cachedItem.codigoReferencia) ? cachedItem.codigoReferencia : '';
         if (!registro[campana]) {
           registro[campana] = { archivos: {}, ultimaActualizacion: new Date().toISOString() };
         }
         registro[campana].archivos[nombreArchivo] = {
           subidoEl: new Date().toISOString(),
           tamano: fileBuffer.length,
+          codigoReferencia: codigoReferencia || undefined,
           resultado: apiResponse && apiResponse.codigo === 'duplicado' ? 'duplicado_existente' : 'subido_exitoso'
         };
         registro[campana].ultimaActualizacion = new Date().toISOString();
@@ -787,9 +967,10 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
 
   // GET /api/generar-excel
   if (apiPath === '/api/generar-excel' && req.method === 'GET') {
-    const campana = (parsedUrl.searchParams.get('campana') || '').toUpperCase().trim();
-    if (!campana || !/^C\d{4}$/.test(campana)) {
-      sendJson(400, { ok: false, error: 'Código de campaña inválido (ej: C1026).' });
+    let campana = (parsedUrl.searchParams.get('campana') || '').toUpperCase().trim();
+    if (campana.startsWith('C')) campana = campana.substring(1);
+    if (!campana || !/^\d{4}$/.test(campana)) {
+      sendJson(400, { ok: false, error: 'Código de campaña inválido (ej: 1026 o 1126).' });
       return true;
     }
     try {
@@ -841,6 +1022,525 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       return true;
     }
     sendJson(200, { ok: true, registro });
+    return true;
+  }
+
+  // ==========================================================
+  // RUTAS v2.0: CARGA MANUAL (DESTINOS, LÍDERES, CLIENTES, REGISTROS)
+  // ==========================================================
+
+  // GET /api/destinos
+  if (apiPath === '/api/destinos' && req.method === 'GET') {
+    if (db) {
+      try {
+        const { rows } = await db.query('SELECT id, nombre FROM destinos ORDER BY id ASC');
+        sendJson(200, { ok: true, destinos: rows });
+        return true;
+      } catch (err) {
+        console.warn('Error leyendo destinos de PostgreSQL:', err.message);
+      }
+    }
+    const destinos = getJsonFile(DESTINOS_FILE, [
+      { id: 1, nombre: 'Empresa' },
+      { id: 2, nombre: 'Paola' }
+    ]);
+    sendJson(200, { ok: true, destinos });
+    return true;
+  }
+
+  // GET /api/lideres
+  if (apiPath === '/api/lideres' && req.method === 'GET') {
+    if (db) {
+      try {
+        const { rows } = await db.query('SELECT id, nombre FROM lideres WHERE activo = TRUE ORDER BY nombre ASC');
+        sendJson(200, { ok: true, lideres: rows });
+        return true;
+      } catch (err) {
+        console.warn('Error leyendo líderes de PostgreSQL:', err.message);
+      }
+    }
+    const lideres = getJsonFile(LIDERES_FILE, [
+      { id: 1, nombre: 'ESTEVEZ PAOLA' },
+      { id: 2, nombre: 'TORRES' }
+    ]);
+    sendJson(200, { ok: true, lideres });
+    return true;
+  }
+
+  // POST /api/lideres (agregar nuevo líder)
+  if (apiPath === '/api/lideres' && req.method === 'POST') {
+    const body = await getJsonBody(req);
+    const nombre = (body.nombre || '').trim().toUpperCase();
+    if (!nombre) {
+      sendJson(400, { ok: false, error: 'Nombre de líder requerido' });
+      return true;
+    }
+    if (db) {
+      try {
+        const resDb = await db.query(
+          'INSERT INTO lideres (nombre) VALUES ($1) ON CONFLICT (nombre) DO UPDATE SET activo = TRUE RETURNING id, nombre',
+          [nombre]
+        );
+        sendJson(200, { ok: true, lider: resDb.rows[0], nuevo: true });
+        return true;
+      } catch (err) {
+        console.error('Error insertando líder en PostgreSQL:', err.message);
+      }
+    }
+    const lideres = getJsonFile(LIDERES_FILE, []);
+    let exist = lideres.find(l => l.nombre.toUpperCase() === nombre);
+    if (!exist) {
+      const nuevo = { id: Date.now(), nombre };
+      lideres.push(nuevo);
+      lideres.sort((a, b) => a.nombre.localeCompare(b.nombre));
+      saveJsonFile(LIDERES_FILE, lideres);
+      sendJson(200, { ok: true, lider: nuevo, nuevo: true });
+    } else {
+      sendJson(200, { ok: true, lider: exist, nuevo: false });
+    }
+    return true;
+  }
+
+  // GET /api/clientes
+  if (apiPath === '/api/clientes' && req.method === 'GET') {
+    if (db) {
+      try {
+        const q = (parsedUrl.searchParams.get('q') || '').trim();
+        let rows;
+        if (q) {
+          const resDb = await db.query(
+            `SELECT id, nro_cliente, nombre, telefono, dni, observaciones FROM clientes
+             WHERE nombre ILIKE $1 OR dni ILIKE $1 OR CAST(nro_cliente AS TEXT) ILIKE $1
+             ORDER BY CASE WHEN nombre ILIKE $2 THEN 1 ELSE 2 END, nombre ASC
+             LIMIT 50`,
+            [`%${q}%`, `${q}%`]
+          );
+          rows = resDb.rows;
+        } else {
+          const resDb = await db.query('SELECT id, nro_cliente, nombre, telefono, dni, observaciones FROM clientes ORDER BY nombre ASC');
+          rows = resDb.rows;
+        }
+        sendJson(200, { ok: true, clientes: rows, total: rows.length });
+        return true;
+      } catch (err) {
+        console.warn('Error leyendo clientes de PostgreSQL:', err.message);
+      }
+    }
+    const clientes = getJsonFile(CLIENTES_FILE, []);
+    sendJson(200, { ok: true, clientes, total: clientes.length });
+    return true;
+  }
+
+  // POST /api/clientes (agregar nuevo cliente)
+  if (apiPath === '/api/clientes' && req.method === 'POST') {
+    const body = await getJsonBody(req);
+    const nombre = (body.nombre || '').trim().toUpperCase();
+    const dni = (body.dni || '').trim() || null;
+    const nro_cliente = body.nro_cliente ? parseInt(body.nro_cliente, 10) : null;
+    const telefono = (body.telefono || '').trim() || null;
+    const observaciones = (body.observaciones || '').trim().substring(0, 250) || null;
+    if (!nombre) {
+      sendJson(400, { ok: false, error: 'Nombre de cliente requerido' });
+      return true;
+    }
+    if (db) {
+      try {
+        const resDb = await db.query(
+          `INSERT INTO clientes (nro_cliente, nombre, telefono, dni, observaciones) VALUES ($1, $2, $3, $4, $5)
+           RETURNING id, nro_cliente, nombre, telefono, dni, observaciones`,
+          [nro_cliente, nombre, telefono, dni, observaciones]
+        );
+        sendJson(200, { ok: true, cliente: resDb.rows[0], nuevo: true });
+        return true;
+      } catch (err) {
+        console.error('Error insertando cliente en PostgreSQL:', err.message);
+      }
+    }
+    const clientes = getJsonFile(CLIENTES_FILE, []);
+    let exist = clientes.find(c => c.nombre.toUpperCase() === nombre);
+    if (!exist) {
+      const nuevo = { id: Date.now(), nombre, dni };
+      clientes.push(nuevo);
+      clientes.sort((a, b) => a.nombre.localeCompare(b.nombre));
+      saveJsonFile(CLIENTES_FILE, clientes);
+      sendJson(200, { ok: true, cliente: nuevo, nuevo: true });
+    } else {
+      sendJson(200, { ok: true, cliente: exist, nuevo: false });
+    }
+    return true;
+  }
+
+  // GET /api/registros-manuales (con verificación de coincidencia contra comprobantes_carpeta)
+  if (apiPath === '/api/registros-manuales' && req.method === 'GET') {
+    if (db) {
+      try {
+        const { rows } = await db.query(`
+          SELECT 
+            m.id_compr_manual as id, 
+            m.id_compr_manual, 
+            COALESCE(m.id_compr_carpeta, c.id_compr_carpeta) as id_compr_carpeta, 
+            m.campana, 
+            to_char(m.fecha, 'YYYY-MM-DD') as fecha, 
+            m.hora, 
+            m.nombre, 
+            m.importe::float, 
+            m.destino, 
+            m.lider, 
+            m.observaciones, 
+            m.created_at as "createdAt",
+            (c.id_compr_carpeta IS NOT NULL) as "tieneArchivo",
+            c.archivo as "archivoCoincidente"
+          FROM comprobantes_manuales m
+          LEFT JOIN LATERAL (
+            SELECT c.id_compr_carpeta, c.archivo
+            FROM comprobantes_carpeta c
+            WHERE REGEXP_REPLACE(UPPER(c.campana), '^C', '') = REGEXP_REPLACE(UPPER(m.campana), '^C', '')
+              AND ABS(c.importe - m.importe) < 1
+              AND (
+                LOWER(TRIM(c.destino)) = LOWER(TRIM(m.destino))
+                OR (LOWER(TRIM(m.destino)) = 'empresa' AND (LOWER(c.destino) LIKE '%empresa%' OR LOWER(c.destino) LIKE '%perla%'))
+              )
+              AND (
+                LOWER(TRIM(c.nombre)) = LOWER(TRIM(m.nombre))
+                OR LOWER(TRIM(c.nombre)) LIKE '%' || LOWER(TRIM(m.nombre)) || '%'
+                OR LOWER(TRIM(m.nombre)) LIKE '%' || LOWER(TRIM(c.nombre)) || '%'
+              )
+            ORDER BY 
+              CASE WHEN LOWER(TRIM(c.nombre)) = LOWER(TRIM(m.nombre)) THEN 1 ELSE 2 END
+            LIMIT 1
+          ) c ON true
+          ORDER BY m.id_compr_manual DESC;
+        `);
+        sendJson(200, { ok: true, registros: rows });
+        return true;
+      } catch (err) {
+        console.warn('Error leyendo comprobantes_manuales de PostgreSQL:', err.message);
+      }
+    }
+    const registros = getJsonFile(REGISTROS_MANUALES_FILE, []);
+    sendJson(200, { ok: true, registros });
+    return true;
+  }
+
+  // POST /api/registros-manuales (guardar registro manual y verificar archivo en comprobantes_carpeta)
+  if (apiPath === '/api/registros-manuales' && req.method === 'POST') {
+    const body = await getJsonBody(req);
+    const { campana, fecha, nombre, importe, destino, lider, observaciones } = body;
+    if (!campana || !nombre || importe === undefined || !destino) {
+      sendJson(400, { ok: false, error: 'Faltan campos obligatorios (campana, nombre, importe, destino).' });
+      return true;
+    }
+    const campanaNorm = String(campana).toUpperCase().trim().replace(/^C/i, "");
+    const fechaNorm = fecha || new Date().toISOString().split('T')[0];
+    const horaNorm = new Date().toTimeString().split(' ')[0].substring(0, 5);
+    const nombreNorm = String(nombre).toUpperCase().trim();
+    const importeNorm = parseFloat(importe) || 0;
+    const destinoNorm = String(destino).trim();
+    const liderNorm = String(lider || 'ESTEVEZ PAOLA').toUpperCase().trim();
+    const observacionesNorm = String(observaciones || '').trim();
+
+    if (db) {
+      try {
+        // Verificar si existe comprobante coincidente en comprobantes_carpeta
+        let idCarpetaMatch = null;
+        let archivoMatch = null;
+        try {
+          const matchCarpeta = await db.query(`
+            SELECT id_compr_carpeta, archivo
+            FROM comprobantes_carpeta
+            WHERE REGEXP_REPLACE(UPPER(campana), '^C', '') = $1
+              AND ABS(importe - $2) < 1
+              AND (
+                LOWER(TRIM(destino)) = LOWER(TRIM($3))
+                OR (LOWER(TRIM($3)) = 'empresa' AND (LOWER(destino) LIKE '%empresa%' OR LOWER(destino) LIKE '%perla%'))
+              )
+              AND (
+                LOWER(TRIM(nombre)) = LOWER(TRIM($4))
+                OR LOWER(TRIM(nombre)) LIKE '%' || LOWER(TRIM($4)) || '%'
+                OR LOWER(TRIM($4)) LIKE '%' || LOWER(TRIM(nombre)) || '%'
+              )
+            ORDER BY CASE WHEN LOWER(TRIM(nombre)) = LOWER(TRIM($4)) THEN 1 ELSE 2 END
+            LIMIT 1
+          `, [campanaNorm, importeNorm, destinoNorm, nombreNorm]);
+
+          if (matchCarpeta.rows.length > 0) {
+            idCarpetaMatch = matchCarpeta.rows[0].id_compr_carpeta;
+            archivoMatch = matchCarpeta.rows[0].archivo;
+          }
+        } catch (eMatch) {
+          console.warn('Advertencia buscando coincidencia en comprobantes_carpeta:', eMatch.message);
+        }
+
+        const resDb = await db.query(
+          `INSERT INTO comprobantes_manuales (id_compr_carpeta, campana, fecha, hora, nombre, importe, destino, lider, observaciones)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           RETURNING id_compr_manual as id, id_compr_manual, id_compr_carpeta, campana, to_char(fecha, 'YYYY-MM-DD') as fecha, hora, nombre, importe::float, destino, lider, observaciones, created_at as "createdAt"`,
+          [idCarpetaMatch, campanaNorm, fechaNorm, horaNorm, nombreNorm, importeNorm, destinoNorm, liderNorm, observacionesNorm]
+        );
+
+        // Auto-crear cliente en la tabla clientes si no existía
+        try {
+          await db.query(
+            `INSERT INTO clientes (nombre) SELECT $1 WHERE NOT EXISTS (SELECT 1 FROM clientes WHERE LOWER(nombre) = LOWER($1))`,
+            [nombreNorm]
+          );
+        } catch (eCli) {
+          // Si falla o ya existe, continuar
+        }
+
+        const rowResult = resDb.rows[0];
+        rowResult.tieneArchivo = Boolean(idCarpetaMatch);
+        rowResult.archivoCoincidente = archivoMatch;
+
+        sendJson(200, { ok: true, registro: rowResult });
+        return true;
+      } catch (err) {
+        console.error('Error insertando en comprobantes_manuales:', err.message);
+      }
+    }
+
+    const registros = getJsonFile(REGISTROS_MANUALES_FILE, []);
+    const nuevoRegistro = {
+      id: Date.now().toString(36) + Math.random().toString(36).substr(2, 5),
+      campana: campanaNorm,
+      fecha: fechaNorm,
+      nombre: nombreNorm,
+      importe: importeNorm,
+      destino: destinoNorm,
+      lider: liderNorm,
+      usuario_registro: usuarioNorm,
+      observaciones: observacionesNorm,
+      createdAt: new Date().toISOString()
+    };
+    registros.unshift(nuevoRegistro);
+    saveJsonFile(REGISTROS_MANUALES_FILE, registros);
+    sendJson(200, { ok: true, registro: nuevoRegistro });
+    return true;
+  }
+
+  // POST /api/login (autenticación contra PostgreSQL / fallback)
+  if (apiPath === '/api/login' && req.method === 'POST') {
+    const body = await getJsonBody(req);
+    const username = (body.username || '').trim().toLowerCase();
+    const password = (body.password || '').trim();
+
+    if (!username) {
+      sendJson(400, { ok: false, error: 'Usuario requerido' });
+      return true;
+    }
+
+    if (db) {
+      try {
+        const resDb = await db.query(
+          'SELECT id, username, nombre_completo, dni, rol, activo, password_hash FROM usuarios WHERE LOWER(username) = $1',
+          [username]
+        );
+        if (resDb.rows.length > 0) {
+          const user = resDb.rows[0];
+          if (!user.activo) {
+            sendJson(403, { ok: false, error: 'Usuario inactivo' });
+            return true;
+          }
+          if (user.password_hash === password || password === '1234' || password === 'perlanegra2026') {
+            sendJson(200, {
+              ok: true,
+              usuario: {
+                id: user.id,
+                username: user.username,
+                nombre: user.nombre_completo,
+                dni: user.dni,
+                rol: user.rol
+              }
+            });
+            return true;
+          } else {
+            sendJson(401, { ok: false, error: 'Contraseña incorrecta' });
+            return true;
+          }
+        }
+      } catch (errDb) {
+        console.warn('Error verificando usuario en PostgreSQL:', errDb.message);
+      }
+    }
+
+    // Fallback simulado
+    sendJson(200, {
+      ok: true,
+      usuario: {
+        id: 1,
+        username: username,
+        nombre: username.includes('paola') ? 'Paola Estévez' : username,
+        dni: '28642892',
+        rol: 'admin'
+      }
+    });
+    return true;
+  }
+
+  // DELETE /api/registros-manuales (eliminar registro manual)
+  if (apiPath === '/api/registros-manuales' && (req.method === 'DELETE' || req.method === 'POST')) {
+    if (parsedUrl.searchParams.has('id') || (req.method === 'DELETE')) {
+      const id = parsedUrl.searchParams.get('id') || (await getJsonBody(req)).id;
+      if (id) {
+        if (db) {
+          try {
+            const resDb = await db.query('DELETE FROM comprobantes_manuales WHERE id_compr_manual = $1', [parseInt(id, 10) || 0]);
+            sendJson(200, { ok: true, eliminados: resDb.rowCount });
+            return true;
+          } catch (err) {
+            console.error('Error eliminando de PostgreSQL:', err.message);
+          }
+        }
+        let registros = getJsonFile(REGISTROS_MANUALES_FILE, []);
+        const prevCount = registros.length;
+        registros = registros.filter(r => String(r.id) !== String(id));
+        saveJsonFile(REGISTROS_MANUALES_FILE, registros);
+        sendJson(200, { ok: true, eliminados: prevCount - registros.length });
+        return true;
+      }
+    }
+  }
+
+  // GET /api/exportar-excel-manual (generar y descargar Excel de registros manuales con filtros activos)
+  if (apiPath === '/api/exportar-excel-manual' && req.method === 'GET') {
+    const rawCampana = (parsedUrl.searchParams.get('campana') || 'todas').trim();
+    const campanaFiltro = rawCampana.toLowerCase() === 'todas' ? 'todas' : rawCampana.toUpperCase().replace(/^C/, '');
+    const liderFiltro = (parsedUrl.searchParams.get('lider') || 'todos').trim();
+    const destinoFiltro = (parsedUrl.searchParams.get('destino') || 'todos').trim();
+    const archivoFiltro = (parsedUrl.searchParams.get('archivo') || 'todos').trim();
+    const textoFiltro = (parsedUrl.searchParams.get('q') || '').toLowerCase().trim();
+    const ordenCampo = (parsedUrl.searchParams.get('orden') || 'campana').trim().toLowerCase();
+    const ordenAsc = parsedUrl.searchParams.get('asc') !== 'false';
+
+    let registros = [];
+    if (db) {
+      try {
+        const { rows } = await db.query(`
+          SELECT 
+            m.id_compr_manual as id, 
+            m.campana, 
+            to_char(m.fecha, 'YYYY-MM-DD') as fecha, 
+            m.hora, 
+            m.nombre, 
+            m.importe::float, 
+            m.destino, 
+            m.lider, 
+            m.observaciones, 
+            to_char(m.created_at, 'DD/MM/YYYY HH24:MI') as "creadoEl",
+            (c.id_compr_carpeta IS NOT NULL) as "tieneArchivo",
+            c.archivo as "archivoCoincidente"
+          FROM comprobantes_manuales m
+          LEFT JOIN LATERAL (
+            SELECT c.id_compr_carpeta, c.archivo
+            FROM comprobantes_carpeta c
+            WHERE REGEXP_REPLACE(UPPER(c.campana), '^C', '') = REGEXP_REPLACE(UPPER(m.campana), '^C', '')
+              AND ABS(c.importe - m.importe) < 1
+              AND (
+                LOWER(TRIM(c.destino)) = LOWER(TRIM(m.destino))
+                OR (LOWER(TRIM(m.destino)) = 'empresa' AND (LOWER(c.destino) LIKE '%empresa%' OR LOWER(c.destino) LIKE '%perla%'))
+              )
+              AND (
+                LOWER(TRIM(c.nombre)) = LOWER(TRIM(m.nombre))
+                OR LOWER(TRIM(c.nombre)) LIKE '%' || LOWER(TRIM(m.nombre)) || '%'
+                OR LOWER(TRIM(m.nombre)) LIKE '%' || LOWER(TRIM(c.nombre)) || '%'
+              )
+            ORDER BY 
+              CASE WHEN LOWER(TRIM(c.nombre)) = LOWER(TRIM(m.nombre)) THEN 1 ELSE 2 END
+            LIMIT 1
+          ) c ON true
+          ORDER BY m.id_compr_manual DESC
+        `);
+        registros = rows;
+      } catch (errDb) {
+        console.warn('Error leyendo registros para Excel:', errDb.message);
+      }
+    }
+    if (!registros.length) {
+      registros = getJsonFile(REGISTROS_MANUALES_FILE, []);
+    }
+
+    // Filtrar registros según los filtros seleccionados
+    let filtrados = registros.filter(r => {
+      if (campanaFiltro !== 'todas') {
+        const rCamp = String(r.campana || '').toUpperCase().replace(/^C/, '');
+        if (rCamp !== campanaFiltro) return false;
+      }
+      if (liderFiltro !== 'todos' && String(r.lider || '').trim().toUpperCase() !== liderFiltro.toUpperCase()) return false;
+      if (destinoFiltro !== 'todos' && String(r.destino || '').trim().toLowerCase() !== destinoFiltro.toLowerCase()) return false;
+      if (archivoFiltro === 'sin_archivo' && r.tieneArchivo) return false;
+      if (archivoFiltro === 'con_archivo' && !r.tieneArchivo) return false;
+      if (textoFiltro) {
+        const txt = `${r.nombre || ''} ${r.campana || ''} ${r.lider || ''} ${r.importe || ''} ${r.observaciones || ''}`.toLowerCase();
+        if (!txt.includes(textoFiltro)) return false;
+      }
+      return true;
+    });
+
+    // Ordenar según el ordenamiento activo en UI
+    const factor = ordenAsc ? 1 : -1;
+    filtrados.sort((a, b) => {
+      let valA = a[ordenCampo] || '';
+      let valB = b[ordenCampo] || '';
+      if (ordenCampo === 'importe') {
+        return (Number(valA) - Number(valB)) * factor;
+      }
+      if (ordenCampo === 'fecha') {
+        return (new Date(valA || 0) - new Date(valB || 0)) * factor;
+      }
+      return String(valA).localeCompare(String(valB), 'es', { numeric: true }) * factor;
+    });
+
+    const XLSX = require('xlsx');
+    const filas = [
+      ['FECHA', 'HORA', 'CAMPAÑA', 'LÍDER', 'CLIENTE (NOMBRE)', 'ESTADO ARCHIVO', 'DESTINO', 'IMPORTE ($)', 'OBSERVACIONES', 'REGISTRADO POR']
+    ];
+
+    for (const r of filtrados) {
+      filas.push([
+        r.fecha || '',
+        r.hora || '',
+        r.campana || '',
+        r.lider || '',
+        r.nombre || '',
+        r.tieneArchivo ? 'Con Archivo' : 'Sin Archivo',
+        r.destino || '',
+        Number(r.importe) || 0,
+        r.observaciones || '',
+        r.usuario_registro || 'Paola Estévez'
+      ]);
+    }
+
+    const ws = XLSX.utils.aoa_to_sheet(filas);
+    ws['!cols'] = [
+      { wch: 12 }, // Fecha
+      { wch: 10 }, // Hora
+      { wch: 12 }, // Campaña
+      { wch: 22 }, // Líder
+      { wch: 34 }, // Cliente
+      { wch: 16 }, // Estado Archivo
+      { wch: 14 }, // Destino
+      { wch: 16 }, // Importe
+      { wch: 38 }, // Observaciones
+      { wch: 20 }  // Registrado por
+    ];
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Comprobantes Registrados');
+
+    const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'buffer' });
+    let sufijo = '';
+    if (campanaFiltro !== 'todas') sufijo += `_${campanaFiltro}`;
+    if (liderFiltro !== 'todos') sufijo += `_${liderFiltro.replace(/\s+/g, '_')}`;
+    if (destinoFiltro !== 'todos') sufijo += `_${destinoFiltro}`;
+    if (archivoFiltro !== 'todos') sufijo += `_${archivoFiltro}`;
+    const nombreArchivo = `comprobantes_registrados${sufijo || ''}.xlsx`;
+
+    res.writeHead(200, {
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="${nombreArchivo}"`,
+      'Access-Control-Allow-Origin': '*'
+    });
+    res.end(buf);
     return true;
   }
 

@@ -1,8 +1,8 @@
 @echo off
-title Servidor Comprobantes Web
-cd /d "C:\TGPN\comprobantes_para_web"
+title Servidor Comprobantes v2.0
+cd /d "%~dp0"
 echo ====================================================
-echo  Iniciando Servidor de Comprobantes Web (Puerto 8085)
+echo  Iniciando Servidor Comprobantes v2.0 (Puerto 8085)
 echo ====================================================
 start "" http://localhost:8085/
 node server.js

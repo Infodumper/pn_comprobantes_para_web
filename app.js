@@ -5,50 +5,42 @@
  * ============================================================
  */
 
-"use strict";
+import {
+  API_URL,
+  STORAGE_KEY_RECENT_DNI,
+  STORAGE_KEY_CACHE,
+  MESES,
+  state,
+  normalizarDni,
+  dniEsConsultable,
+  formatearDni,
+  normalizarTexto,
+  normalizarMonto,
+  formatBytes,
+  parseMonto,
+  formatearMoneda,
+  formatoTituloMes,
+  formatearFecha,
+  fechaHoyIso,
+  enlaceSeguro,
+  escaparHtml,
+  escaparAtributo,
+  traducirErrorConsulta
+} from "./js/state.js";
 
-const API_URL = "https://script.google.com/macros/s/AKfycbxMpLnqYvBR7A9OyliThTVm0VclyNIgRVflD9l3cM_2ry34971Z4lk5oJFT6Uw3S6ln/exec";
-const STORAGE_KEY_RECENT_DNI = "pn_recent_dni";
-const STORAGE_KEY_CACHE = "pn_cache_comprobantes";
+import {
+  consultarApi,
+  getApiBaseUrl,
+  fetchConfig,
+  fetchVerificarCliente,
+  fetchCampanas,
+  fetchEscanearCampana,
+  fetchGenerarExcel,
+  postActualizarDestinatario,
+  postSubirComprobante
+} from "./js/api-client.js";
 
-const MESES = [
-  "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
-  "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
-];
-
-/* Estado global de la aplicación */
-const state = {
-  activeView: "seccion-consultar",
-  currentDni: "",
-  clientName: "",
-  comprobantes: [],
-  comprobantesFiltrados: [],
-  campanasDetectadas: [],
-  filtroCampanaResultados: "todas", // "todas" | "C1126" | ... | "sin_campana"
-  isConsulting: false,
-  displayMode: "meses", // "meses" | "tabla"
-
-  // Estado de Campaña (Google Drive)
-  campanaActual: "",
-  campanaData: null,
-  filtroCampanaTab: "todos", // "todos" | "faltantes" | "subidos"
-  filtroDestinatarioTab: "todos", // "todos" | "empresa" | "no_empresa"
-  selectedFiles: new Set(), // Nombres de archivos seleccionados con checkbox (máx. 10)
-  tamanoLote: 10,
-  loteActual: 1, // 1, 2, ... o 0 para 'todos'
-  ordenCampana: {
-    campo: "nombre", // "nombre" | "cliente" | "monto"
-    direccion: "asc" // "asc" | "desc"
-  },
-  isScanning: false,
-  isUploadingBatch: false,
-
-  // Usuario configurado para la subida de comprobantes (.env)
-  usuarioSubida: {
-    nombre: "Paola Estévez",
-    dni: ""
-  }
-};
+import { setupManualModule } from "./js/manual-module.js";
 
 /* Elementos del DOM */
 const dom = {
@@ -102,6 +94,8 @@ const dom = {
   labelSubirTodo: document.getElementById("label-subir-todo"),
   btnSubirFaltantes: document.getElementById("btn-subir-faltantes"),
   labelSubirSeleccionados: document.getElementById("label-subir-seleccionados"),
+  btnForzarSubida: document.getElementById("btn-forzar-subida"),
+  labelForzarSubida: document.getElementById("label-forzar-subida"),
   btnGenerarExcelCampana: document.getElementById("btn-generar-excel-campana"),
 
   // Barra de progreso de subida
@@ -160,6 +154,8 @@ const dom = {
    ------------------------------------------------------------- */
 document.addEventListener("DOMContentLoaded", () => {
   setupNavigation();
+  setupLoginModal();
+  setupManualModule();
   setupConsultaModule();
   setupCampanaModule();
   renderRecentDnis();
@@ -180,16 +176,21 @@ function setupNavigation() {
 function switchView(targetId) {
   state.activeView = targetId;
 
-  dom.navBtns.forEach((btn) => {
+  const navBtns = document.querySelectorAll(".nav__btn");
+  navBtns.forEach((btn) => {
     btn.classList.toggle("is-active", btn.getAttribute("data-target") === targetId);
   });
 
-  dom.views.forEach((view) => {
-    view.classList.toggle("is-active", view.id === targetId);
+  const views = document.querySelectorAll(".view-panel");
+  views.forEach((view) => {
+    const isActive = view.id === targetId;
+    view.classList.toggle("is-active", isActive);
+    view.style.display = isActive ? "block" : "none";
   });
 
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
+window.switchView = switchView;
 
 /* -------------------------------------------------------------
    2. MÓDULO DE CONSULTA Y VISUALIZACIÓN DE COMPROBANTES
@@ -253,7 +254,7 @@ async function ejecutarConsultaComprobantes(dni) {
   if (state.isConsulting) return;
   state.isConsulting = true;
   setBotonConsultarCargando(true);
-  ocultarAlertaConsulta();
+  mostrarAlertaConsulta("Conectando con la base de Perla Negra para obtener comprobantes...", "info");
   dom.contenedorResultados.hidden = true;
 
   try {
@@ -711,8 +712,7 @@ function descargarBlob(blob, nombreArchivo) {
    ------------------------------------------------------------- */
 async function cargarConfiguracionUsuario() {
   try {
-    const res = await fetch("/api/config");
-    const data = await res.json();
+    const data = await fetchConfig();
     if (data && data.ok && data.config) {
       if (data.config.nombreUsuario) state.usuarioSubida.nombre = data.config.nombreUsuario;
       state.usuarioSubida.dni = data.config.dniUsuario || "";
@@ -729,8 +729,7 @@ async function cargarConfiguracionUsuario() {
       if (dom.btnConsultarBajar) dom.btnConsultarBajar.disabled = false;
     }
     try {
-      const verifRes = await fetch(`/api/verificar-cliente?dni=${encodeURIComponent(state.usuarioSubida.dni)}`);
-      const verifData = await verifRes.json();
+      const verifData = await fetchVerificarCliente(state.usuarioSubida.dni);
       if (verifData && verifData.ok && verifData.encontrado) {
         state.usuarioSubida.verificadoEnWeb = true;
         state.usuarioSubida.nombreWeb = verifData.vendedor || state.usuarioSubida.nombre;
@@ -742,28 +741,97 @@ async function cargarConfiguracionUsuario() {
   }
 }
 
+/* -------------------------------------------------------------
+   0. MODAL DE LOGIN SIMULADO (POSTGRESQL / SUPABASE READY)
+   ------------------------------------------------------------- */
+function setupLoginModal() {
+  const modal = document.getElementById("modal-login");
+  const userBadge = document.getElementById("header-user-badge");
+  const btnCerrar = document.getElementById("btn-cerrar-login");
+  const formLogin = document.getElementById("form-login");
+  const inputUsername = document.getElementById("login-username");
+
+  if (!modal) return;
+
+  const savedUser = localStorage.getItem("comprobantes_v2_user");
+  if (savedUser) {
+    state.usuarioSubida.nombre = savedUser;
+    state.usuarioSubida.nombreWeb = savedUser;
+    if (inputUsername) inputUsername.value = savedUser;
+    renderUsuarioSubida();
+  }
+
+  if (userBadge) {
+    userBadge.addEventListener("click", () => {
+      modal.hidden = false;
+      if (inputUsername) {
+        inputUsername.focus();
+        inputUsername.select();
+      }
+    });
+  }
+
+  if (btnCerrar) {
+    btnCerrar.addEventListener("click", () => {
+      modal.hidden = true;
+    });
+  }
+
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) {
+      modal.hidden = true;
+    }
+  });
+
+  if (formLogin) {
+    formLogin.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const username = (inputUsername?.value || "").trim();
+      const password = (document.getElementById("login-password")?.value || "").trim();
+
+      try {
+        const res = await fetch("/api/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password })
+        });
+        const data = await res.json();
+        if (data.ok && data.usuario) {
+          state.usuarioSubida.nombre = data.usuario.nombre;
+          state.usuarioSubida.nombreWeb = data.usuario.nombre;
+          state.usuarioSubida.dni = data.usuario.dni;
+          state.usuarioSubida.rol = data.usuario.rol;
+          localStorage.setItem("comprobantes_v2_user", data.usuario.nombre);
+          localStorage.setItem("comprobantes_v2_user_dni", data.usuario.dni);
+          renderUsuarioSubida();
+          modal.hidden = true;
+        } else {
+          alert(data.error || "Usuario o contraseña inválidos");
+        }
+      } catch (err) {
+        const nuevoUsuario = username || "Paola Estévez";
+        state.usuarioSubida.nombre = nuevoUsuario;
+        state.usuarioSubida.nombreWeb = nuevoUsuario;
+        localStorage.setItem("comprobantes_v2_user", nuevoUsuario);
+        renderUsuarioSubida();
+        modal.hidden = true;
+      }
+    });
+  }
+}
+
 function renderUsuarioSubida() {
-  const nombre = state.usuarioSubida.nombreWeb || state.usuarioSubida.nombre || "Paola Estévez";
-  const dni = state.usuarioSubida.dni || "";
-  const verif = state.usuarioSubida.verificadoEnWeb;
+  const nombre = localStorage.getItem("comprobantes_v2_user") || state.usuarioSubida.nombreWeb || state.usuarioSubida.nombre || "Paola Estévez";
 
   if (dom.navUserNombre) dom.navUserNombre.textContent = nombre;
-  if (dom.navUserDniVal) {
-    dom.navUserDniVal.textContent = dni ? `DNI: ${dni}` : "DNI: No configurado";
-  }
+  if (dom.navUserDniVal) dom.navUserDniVal.textContent = "";
 
   if (dom.userSubidaNombre) dom.userSubidaNombre.textContent = nombre;
-  if (dom.userSubidaDniText) {
-    dom.userSubidaDniText.textContent = dni ? (verif ? `DNI: ${dni} ✓ Verificado` : `DNI: ${dni}`) : "DNI: Pendiente en .env";
-  }
-  if (dom.userSubidaDniBadge) {
-    dom.userSubidaDniBadge.className = dni ? (verif ? "badge badge--success" : "badge badge--primary") : "badge badge--warning";
-  }
+  if (dom.userSubidaDniText) dom.userSubidaDniText.textContent = "";
+  if (dom.userSubidaDniBadge) dom.userSubidaDniBadge.style.display = "none";
 
   if (dom.resumenUsuarioNombre) dom.resumenUsuarioNombre.textContent = nombre;
-  if (dom.resumenUsuarioDni) {
-    dom.resumenUsuarioDni.textContent = dni ? (verif ? `DNI: ${dni} (✓ Cliente activo en web)` : `DNI: ${dni}`) : "DNI: No configurado en .env";
-  }
+  if (dom.resumenUsuarioDni) dom.resumenUsuarioDni.textContent = "";
 }
 
 function setupCampanaModule() {
@@ -776,13 +844,15 @@ function setupCampanaModule() {
     ejecutarEscaneoCampana();
   });
 
-  // Escanear al presionar Enter en el input
-  dom.inputCampanaCode.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      ejecutarEscaneoCampana();
-    }
-  });
+  // Escanear al presionar Enter en el selector de campaña
+  if (dom.inputCampanaCode) {
+    dom.inputCampanaCode.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        ejecutarEscaneoCampana();
+      }
+    });
+  }
 
   // Checkbox maestro: Marcar / Desmarcar comprobantes pendientes del lote visible (hasta 10)
   if (dom.checkMarcarTodos) {
@@ -801,39 +871,64 @@ function setupCampanaModule() {
   // Botón para subir únicamente los comprobantes seleccionados con checkbox
   if (dom.btnSubirFaltantes) {
     dom.btnSubirFaltantes.addEventListener("click", async () => {
-      await subirComprobantesFaltantes(false);
+      await subirComprobantesFaltantes(false, false);
     });
   }
 
-  // Botón para exportar comprobantes de la campaña a Excel
-  if (dom.btnGenerarExcelCampana) {
-    dom.btnGenerarExcelCampana.addEventListener("click", async () => {
-      const campana = state.currentCampanaData && state.currentCampanaData.campana
-        ? state.currentCampanaData.campana
-        : (dom.inputCampanaCode.value || "").toUpperCase().trim();
+  // Botón para forzar subida de comprobantes seleccionados (incluso de No Empresa)
+  if (dom.btnForzarSubida) {
+    dom.btnForzarSubida.addEventListener("click", async () => {
+      await subirComprobantesFaltantes(false, true);
+    });
+  }
 
-      if (!campana || !/^C\d{4}$/.test(campana)) {
-        alert("Por favor ingresá o escaneá una campaña válida (ej: C1026).");
+  // Botón para exportar comprobantes de la campaña a Excel con filtros activos
+  if (dom.btnGenerarExcelCampana) {
+    dom.btnGenerarExcelCampana.addEventListener("click", () => {
+      const campana = state.campanaActual || (state.campanaData && state.campanaData.campana) || (dom.inputCampanaCode.value || "").toUpperCase().trim().replace(/^C/, "");
+      if (!campana) {
+        alert("Por favor ingresá o escaneá una campaña primero.");
         return;
       }
 
-      dom.btnGenerarExcelCampana.classList.add("is-loading");
-      dom.btnGenerarExcelCampana.disabled = true;
-
-      try {
-        const res = await fetch(`/api/generar-excel?campana=${campana}`);
-        const data = await res.json();
-        if (data.ok) {
-          window.location.href = `/api/descargar-excel?campana=${campana}`;
-        } else {
-          alert("Error generando Excel: " + (data.error || "Desconocido"));
-        }
-      } catch (e) {
-        alert("Error de conexión al generar Excel: " + e.message);
-      } finally {
-        dom.btnGenerarExcelCampana.classList.remove("is-loading");
-        dom.btnGenerarExcelCampana.disabled = false;
+      const lista = getTodosArchivosFiltradosYSort();
+      if (!lista || !lista.length) {
+        alert("No hay comprobantes visibles para exportar con los filtros actualmente aplicados.");
+        return;
       }
+
+      const filas = [
+        ["Campaña", campana],
+        ["Filtro Estado", state.filtroCampanaTab ? state.filtroCampanaTab.toUpperCase() : "TODOS"],
+        ["Filtro Destino", state.filtroDestinatarioTab ? state.filtroDestinatarioTab.toUpperCase() : "TODOS"],
+        ["Búsqueda Activa", dom.filtroArchivosCampana ? dom.filtroArchivosCampana.value.trim() || "(ninguna)" : "(ninguna)"],
+        ["Total Registros Filtrados", String(lista.length)],
+        ["Fecha de Exportación", new Date().toLocaleString("es-AR")],
+        [],
+        ["NRO", "CAMPAÑA", "FECHA", "CLIENTE (ARCHIVO)", "IMPORTE ($)", "BANCO ORIGEN", "DESTINO", "EMISOR OCR", "CÓDIGO REFERENCIA", "ESTADO", "ARCHIVO"]
+      ];
+
+      lista.forEach((item, idx) => {
+        const montoNum = normalizarMonto(item.monto) || 0;
+        filas.push([
+          idx + 1,
+          campana,
+          item.fecha || "",
+          item.cliente || item.nombre || "",
+          montoNum,
+          item.origen || "No identificado",
+          item.destinatario || "Empresa",
+          item.realiza || "",
+          item.codigoReferencia || "",
+          item.estado || "PENDIENTE",
+          item.nombre || ""
+        ]);
+      });
+
+      const xml = generarSpreadsheetXml(filas);
+      const blob = new Blob([xml], { type: "application/vnd.ms-excel;charset=utf-8" });
+      const sufijoTab = state.filtroCampanaTab && state.filtroCampanaTab !== "todos" ? `_${state.filtroCampanaTab}` : "";
+      descargarBlob(blob, `comprobantes_campana_${campana}${sufijoTab}_${fechaHoyIso()}.xls`);
     });
   }
 
@@ -1053,8 +1148,8 @@ window.seleccionarLote = function (k) {
   state.loteActual = k;
   renderLotesPills();
 
-  // Si el usuario cambia de bloque, auto-seleccionamos los pendientes de este bloque QUE SEAN PARA EMPRESA (máx. 10)
-  const visiblesPendientesEmpresa = getArchivosVisibles().filter(a => a.estado === "PENDIENTE" && esDestinoEmpresa(a));
+  // Si el usuario cambia de bloque, auto-seleccionamos los pendientes de este bloque QUE SEAN PARA EMPRESA y no duplicados secundarios (máx. 10)
+  const visiblesPendientesEmpresa = getArchivosVisibles().filter(a => a.estado === "PENDIENTE" && esDestinoEmpresa(a) && !a.esDuplicadoSecundario);
   state.selectedFiles.clear();
   visiblesPendientesEmpresa.slice(0, state.tamanoLote).forEach(a => state.selectedFiles.add(a.nombre));
 
@@ -1063,12 +1158,12 @@ window.seleccionarLote = function (k) {
 };
 
 /**
- * Selecciona los primeros 10 comprobantes pendientes dondequiera que estén (excluyendo los que no sean para Empresa)
+ * Selecciona los primeros 10 comprobantes pendientes dondequiera que estén (excluyendo No Empresa y duplicados secundarios)
  */
 function seleccionarSiguientes10Pendientes() {
   if (!state.campanaData || !state.campanaData.archivos) return;
   const todos = getTodosArchivosFiltradosYSort();
-  const pendientesEmpresa = todos.filter(a => a.estado === "PENDIENTE" && esDestinoEmpresa(a));
+  const pendientesEmpresa = todos.filter(a => a.estado === "PENDIENTE" && esDestinoEmpresa(a) && !a.esDuplicadoSecundario);
 
   if (!pendientesEmpresa.length) {
     mostrarAlertaCampana("No quedan comprobantes pendientes para Empresa por subir.", "info");
@@ -1096,19 +1191,22 @@ function alternarSeleccionarTodos() {
 
   const marcar = dom.checkMarcarTodos.checked;
   const visiblesPendientes = getArchivosVisibles().filter(a => a.estado === "PENDIENTE");
-  const visiblesPendientesEmpresa = visiblesPendientes.filter(a => esDestinoEmpresa(a));
-  const noEmpresaCount = visiblesPendientes.length - visiblesPendientesEmpresa.length;
+  const esTabNoEmpresa = state.filtroDestinatarioTab === "no_empresa";
+  const disponibles = esTabNoEmpresa
+    ? visiblesPendientes
+    : visiblesPendientes.filter(a => esDestinoEmpresa(a) && !a.esDuplicadoSecundario);
+  const excluidosCount = visiblesPendientes.length - disponibles.length;
 
   if (!marcar) {
     visiblesPendientes.forEach(item => state.selectedFiles.delete(item.nombre));
   } else {
-    // Respetar límite seguro de hasta 10 comprobantes y que sean para Empresa
+    // Respetar límite seguro de hasta 10 comprobantes por bloque
     state.selectedFiles.clear();
-    const aMarcar = visiblesPendientesEmpresa.slice(0, state.tamanoLote);
+    const aMarcar = disponibles.slice(0, state.tamanoLote);
     aMarcar.forEach(item => state.selectedFiles.add(item.nombre));
-    if (noEmpresaCount > 0) {
-      mostrarAlertaCampana(`Se seleccionaron ${aMarcar.length} comprobantes para Empresa. Se excluyeron ${noEmpresaCount} comprobante(s) por no tener destino Empresa.`, "info");
-    } else if (visiblesPendientesEmpresa.length > state.tamanoLote) {
+    if (excluidosCount > 0 && !esTabNoEmpresa) {
+      mostrarAlertaCampana(`Se seleccionaron ${aMarcar.length} comprobantes válidos. Se excluyeron ${excluidosCount} comprobante(s) por destino No Empresa o posible duplicado.`, "info");
+    } else if (disponibles.length > state.tamanoLote) {
       mostrarAlertaCampana(`Se seleccionaron los primeros 10 comprobantes para respetar el límite de seguridad por bloque.`, "info");
     }
   }
@@ -1128,6 +1226,8 @@ function actualizarEstadoBotonSubir() {
   const pendientesTotalesEmpresa = state.campanaData.archivos.filter(
     a => a.estado === "PENDIENTE" && esDestinoEmpresa(a)
   ).length;
+  const haySeleccionadosNoEmpresa = seleccionadosPendientes.some(a => !esDestinoEmpresa(a));
+  const esTabNoEmpresa = state.filtroDestinatarioTab === "no_empresa";
 
   // 1. Botón "Subir Todo" (en bloques de 10 con pausas preventivas)
   if (dom.btnSubirTodo) {
@@ -1141,9 +1241,9 @@ function actualizarEstadoBotonSubir() {
     }
   }
 
-  // 2. Botón "Subir Bloque Seleccionado" (hasta 10)
+  // 2. Botón "Subir Bloque Seleccionado" (hasta 10) - Cuando todos los seleccionados son de Empresa
   if (dom.btnSubirFaltantes) {
-    if (cantSeleccionados > 0) {
+    if (cantSeleccionados > 0 && !haySeleccionadosNoEmpresa) {
       dom.btnSubirFaltantes.style.display = "inline-flex";
       dom.btnSubirFaltantes.disabled = state.isUploadingBatch;
       if (dom.labelSubirSeleccionados) {
@@ -1151,6 +1251,19 @@ function actualizarEstadoBotonSubir() {
       }
     } else {
       dom.btnSubirFaltantes.style.display = "none";
+    }
+  }
+
+  // 3. Botón "Forzar Subida" (cuando está activo el filtro No Empresa o hay comprobantes No Empresa seleccionados)
+  if (dom.btnForzarSubida) {
+    if (cantSeleccionados > 0 && (esTabNoEmpresa || haySeleccionadosNoEmpresa)) {
+      dom.btnForzarSubida.style.display = "inline-flex";
+      dom.btnForzarSubida.disabled = state.isUploadingBatch;
+      if (dom.labelForzarSubida) {
+        dom.labelForzarSubida.textContent = `Forzar Subida (${cantSeleccionados} comprobante${cantSeleccionados > 1 ? "s" : ""})`;
+      }
+    } else {
+      dom.btnForzarSubida.style.display = "none";
     }
   }
 
@@ -1214,12 +1327,7 @@ function esDestinoEmpresa(item) {
 
 async function toggleDestinatarioManual(nombreArchivo, nuevoDest) {
   try {
-    const res = await fetch("/api/actualizar-destinatario", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ archivo: nombreArchivo, destinatario: nuevoDest })
-    });
-    const data = await res.json();
+    const data = await postActualizarDestinatario(nombreArchivo, nuevoDest);
     if (!data.ok) {
       alert("Error al actualizar destinatario: " + (data.error || "desconocido"));
       return;
@@ -1239,38 +1347,78 @@ async function toggleDestinatarioManual(nombreArchivo, nuevoDest) {
 }
 window.toggleDestinatarioManual = toggleDestinatarioManual;
 
+function parseCampanaNnAA(code) {
+  if (!code) return { year: -1, num: -1 };
+  const m = String(code).trim().toUpperCase().match(/^[A-Z]?(\d{1,2})(\d{2})$/);
+  if (!m) return { year: -1, num: -1 };
+  return { num: parseInt(m[1], 10), year: parseInt(m[2], 10) };
+}
+
+function compareCampanasNnAA(a, b) {
+  const codeA = typeof a === 'string' ? a : (a?.codigo || a?.carpeta || '');
+  const codeB = typeof b === 'string' ? b : (b?.codigo || b?.carpeta || '');
+  const pA = parseCampanaNnAA(codeA);
+  const pB = parseCampanaNnAA(codeB);
+  if (pB.year !== pA.year) return pB.year - pA.year;
+  if (pB.num !== pA.num) return pB.num - pA.num;
+  return codeB.localeCompare(codeA);
+}
+
 /**
  * Consulta a la API local de Node las campañas detectadas en Google Drive
  */
 async function cargarCampanasDisponibles() {
   try {
-    const res = await fetch("/api/campanas");
-    const data = await res.json();
+    const data = await fetchCampanas();
 
     if (data && data.ok && Array.isArray(data.campanas) && data.campanas.length) {
-      dom.campanasTagsList.innerHTML = data.campanas.map((c) => `
-        <button type="button" class="tag-btn" onclick="window.seleccionarCampanaRapida('${c.codigo}')">
-          📁 ${c.codigo}
-        </button>
-      `).join("");
+      data.campanas.sort(compareCampanasNnAA);
+
+      if (dom.inputCampanaCode) {
+        dom.inputCampanaCode.innerHTML = [
+          `<option value="">-- Seleccionar Campaña --</option>`,
+          ...data.campanas.map((c) => {
+            const extra = c.carpeta && c.carpeta !== c.codigo ? ` (${c.carpeta})` : '';
+            return `<option value="${c.codigo}">📁 ${c.codigo}${extra}</option>`;
+          })
+        ].join("");
+
+        // Seleccionar por defecto la primera (la más reciente)
+        if (data.campanas.length > 0) {
+          dom.inputCampanaCode.value = data.campanas[0].codigo;
+        }
+      }
+
+      if (dom.campanasTagsList) {
+        dom.campanasTagsList.innerHTML = "";
+      }
       
       if (data.basePath && dom.driveBasePathDisplay) {
         dom.driveBasePathDisplay.textContent = `📁 Drive: ${data.basePath}`;
       }
     } else {
-      dom.campanasTagsList.innerHTML = `<span style="font-size:0.8rem; color:var(--gris-medio);">No se detectaron carpetas de campaña en ${data.basePath || "Drive"}.</span>`;
+      if (dom.inputCampanaCode) {
+        dom.inputCampanaCode.innerHTML = `<option value="">No se detectaron carpetas de campaña en Drive</option>`;
+      }
+      if (dom.campanasTagsList) {
+        dom.campanasTagsList.innerHTML = `<span style="font-size:0.8rem; color:var(--gris-medio);">No se detectaron carpetas de campaña en ${data.basePath || "Drive"}.</span>`;
+      }
     }
   } catch (err) {
-    console.warn("Servidor API local no disponible o cargado en modo estático:", err);
-    dom.campanasTagsList.innerHTML = `
-      <button type="button" class="tag-btn" onclick="window.seleccionarCampanaRapida('C1026')">📁 C1026</button>
-      <button type="button" class="tag-btn" onclick="window.seleccionarCampanaRapida('C0926')">📁 C0926</button>
-    `;
+    console.warn("Servidor API local no disponible en puerto 8085:", err);
+    if (dom.inputCampanaCode) {
+      dom.inputCampanaCode.innerHTML = `
+        <option value="">⚠️ Error: no se pudo conectar con el servidor local (puerto 8085)</option>
+      `;
+    }
+    mostrarAlertaCampana("No se pudo conectar con el servidor Node local (puerto 8085). Asegurate de que el servidor esté iniciado ejecutando iniciar_servidor.bat.", "error");
   }
 }
 
 window.seleccionarCampanaRapida = function (codigo) {
-  dom.inputCampanaCode.value = codigo;
+  if (dom.inputCampanaCode) {
+    dom.inputCampanaCode.value = codigo;
+  }
   ejecutarEscaneoCampana();
 };
 
@@ -1278,15 +1426,18 @@ window.seleccionarCampanaRapida = function (codigo) {
  * Escanea la carpeta correspondiente a la campaña ingresada
  */
 async function ejecutarEscaneoCampana() {
-  const rawCode = dom.inputCampanaCode.value.trim().toUpperCase();
+  const rawCode = (dom.inputCampanaCode ? dom.inputCampanaCode.value : "").trim().toUpperCase();
   if (!rawCode) {
-    mostrarAlertaCampana("Ingresá un código de campaña con formato CnnAA (ej: C1026 o C1326).", "error");
-    dom.inputCampanaCode.focus();
+    mostrarAlertaCampana("Por favor seleccioná una campaña del desplegable para escanear.", "error");
+    if (dom.inputCampanaCode) dom.inputCampanaCode.focus();
     return;
   }
 
-  if (!/^C\d{4}$/.test(rawCode)) {
-    mostrarAlertaCampana(`El formato "${rawCode}" no es válido. Debe comenzar con C seguido de 2 dígitos de campaña y 2 de año (ej: C1026 o C1326).`, "error");
+  let cleanCode = rawCode;
+  if (cleanCode.startsWith('C')) cleanCode = cleanCode.substring(1);
+
+  if (!/^\d{4}$/.test(cleanCode)) {
+    mostrarAlertaCampana(`El formato "${rawCode}" no es válido. Debe contener 4 dígitos de campaña y año (ej: 1026 o 1126).`, "error");
     return;
   }
 
@@ -1297,15 +1448,14 @@ async function ejecutarEscaneoCampana() {
   dom.contenedorResultadoCampana.hidden = true;
 
   try {
-    const res = await fetch(`/api/escanear-campana?campana=${rawCode}`);
-    const data = await res.json();
+    const data = await fetchEscanearCampana(cleanCode);
 
     if (!data || !data.ok) {
-      mostrarAlertaCampana(data.error || `No se pudo escanear la campaña ${rawCode}.`, "error");
+      mostrarAlertaCampana(data.error || `No se pudo escanear la campaña ${cleanCode}.`, "error");
       return;
     }
 
-    state.campanaActual = rawCode;
+    state.campanaActual = cleanCode;
     state.campanaData = data;
     state.loteActual = 1;
 
@@ -1327,8 +1477,8 @@ function renderResumenCampana(data) {
   dom.resumenCampanaCodigo.textContent = data.campana;
   dom.resumenCampanaCarpeta.textContent = `Carpeta: ${data.carpeta}`;
 
-  if (dom.resumenUsuarioNombre) dom.resumenUsuarioNombre.textContent = state.usuarioSubida.nombre || "Paola Estévez";
-  if (dom.resumenUsuarioDni) dom.resumenUsuarioDni.textContent = state.usuarioSubida.dni ? `DNI: ${state.usuarioSubida.dni}` : "DNI: No configurado en .env";
+  if (dom.resumenUsuarioNombre) dom.resumenUsuarioNombre.textContent = localStorage.getItem("comprobantes_v2_user") || state.usuarioSubida.nombre || "Paola Estévez";
+  if (dom.resumenUsuarioDni) dom.resumenUsuarioDni.textContent = "";
 
   dom.statCampanaTotal.textContent = data.totalArchivos;
   dom.statCampanaSubidos.textContent = data.totalSubidos;
@@ -1377,7 +1527,7 @@ function renderTablaArchivosCampana() {
     const ext = (item.nombre.split(".").pop() || "").toLowerCase();
     const isPdf = ext === "pdf";
 
-    const urlPreview = `/api/comprobante-preview?campana=${encodeURIComponent(state.campanaActual)}&archivo=${encodeURIComponent(item.nombre)}`;
+    const urlPreview = `${getApiBaseUrl()}/api/comprobante-preview?campana=${encodeURIComponent(state.campanaActual)}&archivo=${encodeURIComponent(item.nombre)}`;
 
     // Casilla de la fila: desactivada en gris si ya está subido, interactiva si está pendiente
     const checkboxHtml = isSubido
@@ -1434,6 +1584,14 @@ function renderTablaArchivosCampana() {
       badgeEstadoHtml = `<span class="status-badge-initial status-badge--P" title="P: Pendiente de subir">P</span>`;
     }
 
+    const esDuplicado = Boolean(item.duplicadoEnCampana || item.yaSubidoPorRef);
+    let dupTooltip = "";
+    if (item.yaSubidoPorRef) {
+      dupTooltip = `⚠️ Posible duplicado: el código ${item.codigoReferencia} ya fue subido en ${item.yaSubidoPorRef.archivo} (${item.yaSubidoPorRef.campana}).`;
+    } else if (item.duplicadoEnCampana) {
+      dupTooltip = `⚠️ Posible duplicado: comparte código ${item.codigoReferencia} con ${(item.duplicadoConArchivos || []).join(", ")}.`;
+    }
+
     return `
       <tr class="${rowClass}">
         <td class="text-center" style="width: 44px;">
@@ -1445,6 +1603,7 @@ function renderTablaArchivosCampana() {
               ${escaparHtml(item.nombre)}
             </span>
             ${hayDiscrepanciaReal ? `<span class="mismatch-badge" title="${escaparAtributo(motivoTooltip)}">⚠️ Importe</span>` : ''}
+            ${esDuplicado ? `<span class="dup-badge" title="${escaparAtributo(dupTooltip)}">⚠️ Duplicado</span>` : ''}
           </div>
           <div class="receipt-file-destinatario">
             <span class="destinatario-label">DESDE:</span>
@@ -1456,9 +1615,9 @@ function renderTablaArchivosCampana() {
             </span>
             ${!isEmpresa ? `
               <span class="badge-no-empresa" title="Destino NO es Empresa. En principio NO debe enviarse.">⚠️ No Empresa</span>
-              <button type="button" class="btn-toggle-dest" title="Marcar manualmente como Empresa si verificaste que corresponde a Perla Negra" onclick="toggleDestinatarioManual('${escaparAtributo(item.nombre)}', 'Empresa')">Marcar Empresa ✓</button>
+              <button type="button" class="btn-toggle-dest" title="Marcar manualmente como Empresa si verificaste que corresponde a Perla Negra" onclick="window.toggleDestinatarioManual('${escaparAtributo(item.nombre)}', 'Empresa')">Marcar Empresa ✓</button>
             ` : `
-              <button type="button" class="btn-toggle-dest btn-toggle-dest--revert" title="Desmarcar Empresa si el pago no correspondía a Perla Negra" onclick="toggleDestinatarioManual('${escaparAtributo(item.nombre)}', 'No identificado')">↺ Desmarcar</button>
+              <button type="button" class="btn-toggle-dest btn-toggle-dest--revert" title="Desmarcar Empresa si el pago no correspondía a Perla Negra" onclick="window.toggleDestinatarioManual('${escaparAtributo(item.nombre)}', 'No identificado')">↺ Desmarcar</button>
             `}
           </div>
         </td>
@@ -1481,6 +1640,8 @@ function renderTablaArchivosCampana() {
   actualizarEstadoBotonSubir();
 }
 
+window.toggleDestinatarioManual = toggleDestinatarioManual;
+
 window.toggleSeleccionArchivo = function (nombre, checked) {
   if (checked) {
     if (state.selectedFiles.size >= state.tamanoLote) {
@@ -1494,6 +1655,8 @@ window.toggleSeleccionArchivo = function (nombre, checked) {
     const item = state.campanaData?.archivos?.find(a => a.nombre === nombre);
     if (item && !esDestinoEmpresa(item)) {
       mostrarAlertaCampana(`⚠️ Advertencia: Seleccionaste "${nombre}" cuyo destino no es Empresa ("${item.destinatario || 'No identificado'}"). Recordá que los que no van a Empresa en principio no deben enviarse.`, "warning");
+    } else if (item && (item.duplicadoEnCampana || item.yaSubidoPorRef)) {
+      mostrarAlertaCampana(`⚠️ Posible duplicado: "${nombre}" comparte código de referencia (${item.codigoReferencia}) con otro comprobante. Verificá antes de subir.`, "warning");
     }
   } else {
     state.selectedFiles.delete(nombre);
@@ -1514,7 +1677,7 @@ window.toggleSeleccionArchivo = function (nombre, checked) {
  * para evitar saturar el servidor de Google Apps Script.
  * @param {boolean} forzarTodo Si es true, procesa todos los bloques pendientes de la campaña
  */
-async function subirComprobantesFaltantes(forzarTodo = false) {
+async function subirComprobantesFaltantes(forzarTodo = false, forzarNoEmpresa = false) {
   if (!state.campanaData || state.isUploadingBatch) return;
 
   let aSubir = [];
@@ -1522,13 +1685,16 @@ async function subirComprobantesFaltantes(forzarTodo = false) {
     aSubir = state.campanaData.archivos.filter(
       a => a.estado === "PENDIENTE" && state.selectedFiles.has(a.nombre)
     );
+    if (!forzarNoEmpresa) {
+      aSubir = aSubir.filter(a => esDestinoEmpresa(a));
+    }
   } else {
-    // Si estamos viendo un bloque específico (ej: Bloque 1) y no se presiona "Subir Todo", subir los pendientes de ese bloque QUE SEAN PARA EMPRESA
+    // Si estamos viendo un bloque específico (ej: Bloque 1) y no se presiona "Subir Todo", subir los pendientes de ese bloque
     if (!forzarTodo && state.loteActual > 0) {
-      aSubir = getArchivosVisibles().filter(a => a.estado === "PENDIENTE" && esDestinoEmpresa(a));
+      aSubir = getArchivosVisibles().filter(a => a.estado === "PENDIENTE" && (forzarNoEmpresa || esDestinoEmpresa(a)));
     } else {
-      // Subir Todo: todos los comprobantes pendientes de la campaña cuyo destino SEA Empresa
-      aSubir = state.campanaData.archivos.filter(a => a.estado === "PENDIENTE" && esDestinoEmpresa(a));
+      // Subir Todo: todos los comprobantes pendientes de la campaña cuyo destino SEA Empresa (a menos que se fuerce)
+      aSubir = state.campanaData.archivos.filter(a => a.estado === "PENDIENTE" && (forzarNoEmpresa || esDestinoEmpresa(a)));
     }
   }
 
@@ -1559,6 +1725,10 @@ async function subirComprobantesFaltantes(forzarTodo = false) {
     dom.btnSubirFaltantes.disabled = true;
     dom.btnSubirFaltantes.classList.add("is-loading");
   }
+  if (dom.btnForzarSubida) {
+    dom.btnForzarSubida.disabled = true;
+    dom.btnForzarSubida.classList.add("is-loading");
+  }
   dom.progresoSubidaCard.hidden = false;
 
   // 2. VERIFICACIÓN ÚNICA DEL DNI (igual que en catalogoperlanegra.com.ar/comprobantes)
@@ -1568,8 +1738,7 @@ async function subirComprobantesFaltantes(forzarTodo = false) {
 
   let clienteNombreVerificado = state.usuarioSubida.nombre || "Paola Estévez";
   try {
-    const verifRes = await fetch(`/api/verificar-cliente?dni=${encodeURIComponent(dni)}`);
-    const verifData = await verifRes.json();
+    const verifData = await fetchVerificarCliente(dni);
     if (verifData && verifData.ok && verifData.encontrado) {
       clienteNombreVerificado = verifData.vendedor || clienteNombreVerificado;
       state.usuarioSubida.nombreWeb = clienteNombreVerificado;
@@ -1618,18 +1787,12 @@ async function subirComprobantesFaltantes(forzarTodo = false) {
 
       while (!exito && reintentos <= MAX_REINTENTOS) {
         try {
-          const resp = await fetch("/api/subir-comprobante", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              campana: state.campanaActual,
-              rutaCompleta: item.rutaCompleta,
-              nombreArchivo: item.nombre,
-              dni: dni
-            })
+          const resJson = await postSubirComprobante({
+            campana: state.campanaActual,
+            rutaCompleta: item.rutaCompleta,
+            nombreArchivo: item.nombre,
+            dni: dni
           });
-
-          const resJson = await resp.json();
 
           if (resJson && resJson.ok) {
             exitosos++;
@@ -1694,6 +1857,7 @@ async function subirComprobantesFaltantes(forzarTodo = false) {
   state.isUploadingBatch = false;
   if (dom.btnSubirTodo) dom.btnSubirTodo.classList.remove("is-loading");
   if (dom.btnSubirFaltantes) dom.btnSubirFaltantes.classList.remove("is-loading");
+  if (dom.btnForzarSubida) dom.btnForzarSubida.classList.remove("is-loading");
   renderResumenCampana(state.campanaData);
   renderTablaArchivosCampana();
   renderLotesPills();
@@ -1718,140 +1882,6 @@ function ocultarAlertaCampana() {
   dom.estadoEscanearCampana.textContent = "";
 }
 
-/* -------------------------------------------------------------
-   5. CONSULTA A LA API (GOOGLE APPS SCRIPT)
-   ------------------------------------------------------------- */
-async function consultarApi(payload) {
-  const respuesta = await fetch(API_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "text/plain;charset=utf-8"
-    },
-    body: JSON.stringify(payload)
-  });
-
-  const texto = await respuesta.text();
-  try {
-    return JSON.parse(texto);
-  } catch (e) {
-    console.error("Respuesta no parseable:", texto);
-    throw new Error("Respuesta inválida del servidor");
-  }
-}
-
-/* -------------------------------------------------------------
-   6. UTILIDADES Y HELPERS
-   ------------------------------------------------------------- */
-function normalizarDni(valor) {
-  return String(valor || "").replace(/[\s.\-_/\\,]/g, "").trim();
-}
-
-function dniEsConsultable(dni) {
-  return /^\d{6,11}$/.test(dni);
-}
-
-function formatearDni(dni) {
-  const s = String(dni || "");
-  if (s.length === 8) {
-    return `${s.slice(0, 2)}.${s.slice(2, 5)}.${s.slice(5)}`;
-  }
-  if (s.length === 7) {
-    return `${s.slice(0, 1)}.${s.slice(1, 4)}.${s.slice(4)}`;
-  }
-  return s;
-}
-
-function normalizarTexto(texto) {
-  return String(texto || "")
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .trim();
-}
-
-function normalizarMonto(valor) {
-  if (valor === null || valor === undefined || valor === "") return null;
-  const cleaned = String(valor).replace(/[^\d.,]/g, "").trim();
-  let m = cleaned.match(/^(\d{1,3}(?:\.\d{3})+),(\d{2})$/);
-  if (m) {
-    const ent = m[1].replace(/\./g, "");
-    return m[2] === "00" ? parseInt(ent, 10) : parseFloat(ent + "." + m[2]);
-  }
-  m = cleaned.match(/^(\d{1,3}(?:\.\d{3})+)$/);
-  if (m) return parseInt(m[1].replace(/\./g, ""), 10);
-  m = cleaned.match(/^(\d+),(\d{2})$/);
-  if (m) return m[2] === "00" ? parseInt(m[1], 10) : parseFloat(m[1] + "." + m[2]);
-  m = cleaned.match(/^(\d+)\.(\d{2})$/);
-  if (m) return m[2] === "00" ? parseInt(m[1], 10) : parseFloat(m[1] + "." + m[2]);
-  m = cleaned.match(/^\d+$/);
-  if (m) return parseInt(cleaned, 10);
-  return null;
-}
-
-function formatBytes(bytes) {
-  if (bytes === 0) return "0 B";
-  const k = 1024;
-  const sizes = ["B", "KB", "MB", "GB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
-}
-
-function parseMonto(montoStr) {
-  if (!montoStr) return 0;
-  const limpio = String(montoStr).replace(/[^0-9,.-]/g, "").replace(/\./g, "").replace(",", ".");
-  const num = parseFloat(limpio);
-  return isNaN(num) ? 0 : num;
-}
-
-function formatearMoneda(monto) {
-  return new Intl.NumberFormat("es-AR", {
-    style: "currency",
-    currency: "ARS",
-    maximumFractionDigits: 2
-  }).format(monto);
-}
-
-function formatoTituloMes(clave) {
-  if (!/^\d{4}-\d{2}$/.test(clave)) return "Sin fecha";
-  const mes = Number(clave.slice(5, 7));
-  const anio = clave.slice(0, 4);
-  const nombreMes = MESES[mes - 1] || "Mes";
-  return `${nombreMes} ${anio}`;
-}
-
-function formatearFecha(fecha, hora) {
-  const f = String(fecha || "").trim();
-  const h = String(hora || "").trim().slice(0, 5);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(f)) {
-    const visible = `${f.slice(8, 10)}/${f.slice(5, 7)}/${f.slice(0, 4)}`;
-    return h ? `${visible} ${h}` : visible;
-  }
-  return h ? `${f} ${h}` : (f || "—");
-}
-
-function fechaHoyIso() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
-function enlaceSeguro(url) {
-  const texto = String(url || "").trim();
-  return texto.startsWith("https://") && texto.length <= 500 ? texto : "";
-}
-
-function escaparHtml(valor) {
-  return String(valor == null ? "" : valor)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function escaparAtributo(valor) {
-  return escaparHtml(valor);
-}
-
 function setBotonConsultarCargando(cargando) {
   dom.btnConsultarBajar.classList.toggle("is-loading", cargando);
   dom.btnConsultarBajar.disabled = cargando;
@@ -1866,15 +1896,6 @@ function mostrarAlertaConsulta(mensaje, tipo) {
 function ocultarAlertaConsulta() {
   dom.estadoConsulta.hidden = true;
   dom.estadoConsulta.textContent = "";
-}
-
-function traducirErrorConsulta(datos) {
-  const codigo = datos && datos.codigo;
-  if (codigo === "dni_invalido") return "El DNI ingresado no es válido.";
-  if (codigo === "no_encontrado") return "No se encontró ningún cliente registrado con ese DNI.";
-  if (codigo === "ambiguo") return "Ese DNI figura registrado más de una vez en el padrón.";
-  if (codigo === "limite") return "Límite de consultas alcanzado. Aguardá unos segundos.";
-  return "No se pudieron obtener los comprobantes. Verificá el DNI e intentá nuevamente.";
 }
 
 /* Guardar DNI consultados recientemente */

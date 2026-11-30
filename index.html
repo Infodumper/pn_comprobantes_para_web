@@ -3,14 +3,20 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Comprobantes | Perla Negra SRL</title>
+  <title>Comprobantes | Costa Atlántica</title>
   
   <!-- Tipografía institucional: Crimson Pro + Outfit -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,500;0,600;0,700;1,600&family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
   
-  <link rel="stylesheet" href="styles.css?v=20261124_05" />
+  <script>
+    // Si se accede desde Apache (puerto 80), redirigir directamente al servidor Node.js en puerto 8085
+    if (window.location.port !== "8085" && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")) {
+      window.location.replace("http://" + window.location.hostname + ":8085" + (window.location.pathname.startsWith("/comprobantes_para_web") ? window.location.pathname.replace(/^\/comprobantes_para_web/, "") : window.location.pathname) + window.location.search);
+    }
+  </script>
+  <link rel="stylesheet" href="styles.css?v=20261130_06" />
 </head>
 <body>
   <!-- Header / Barra de Navegación -->
@@ -18,26 +24,22 @@
     <div class="header__container">
       <div class="header__brand">
         <div class="header__logo-wrap">
-          <img src="assets/logopn.png" alt="Perla Negra SRL" class="header__logo header__logo--pn" />
+          <img src="assets/logo_costa_atlantica.png" alt="Costa Atlántica" class="header__logo header__logo--ca" />
         </div>
         <div class="header__divider" aria-hidden="true"></div>
         <div class="header__titles">
-          <h1 class="header__title">Comprobantes Web</h1>
-          <span class="header__subtitle">Perla Negra SRL</span>
+          <h1 class="header__title">Comprobantes</h1>
         </div>
       </div>
 
-      <!-- Menú principal -->
+      <!-- Menú principal: Registrar / Cargar / Ver -->
       <nav class="nav" aria-label="Navegación principal">
-        <button type="button" class="nav__btn is-active" id="btn-tab-consultar" data-target="seccion-consultar">
+        <button type="button" class="nav__btn" id="btn-tab-registrar" data-target="seccion-registrar">
           <svg class="nav__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-            <polyline points="14 2 14 8 20 8"></polyline>
-            <line x1="16" y1="13" x2="8" y2="13"></line>
-            <line x1="16" y1="17" x2="8" y2="17"></line>
-            <polyline points="10 9 9 9 8 9"></polyline>
+            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
           </svg>
-          <span>Ver Comprobantes Cargados</span>
+          <span>Registrar</span>
         </button>
 
         <button type="button" class="nav__btn" id="btn-tab-cargar" data-target="seccion-cargar">
@@ -46,34 +48,323 @@
             <polyline points="17 8 12 3 7 8"></polyline>
             <line x1="12" y1="3" x2="12" y2="15"></line>
           </svg>
-          <span>Cargar Comprobantes</span>
+          <span>Cargar</span>
+        </button>
+
+        <button type="button" class="nav__btn is-active" id="btn-tab-consultar" data-target="seccion-consultar">
+          <svg class="nav__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="16" y1="13" x2="8" y2="13"></line>
+            <line x1="16" y1="17" x2="8" y2="17"></line>
+            <polyline points="10 9 9 9 8 9"></polyline>
+          </svg>
+          <span>Ver</span>
         </button>
       </nav>
 
-      <!-- Usuario Activo para Subida -->
-      <div class="header__user-badge" id="header-user-badge" title="Usuario responsable para la subida de comprobantes">
+      <!-- Usuario Activo (solo nombre) -->
+      <div class="header__user-badge" id="header-user-badge" title="Usuario activo (Clic para cambiar usuario / Login)" role="button" tabindex="0">
         <span class="user-avatar-icon">👤</span>
         <div class="header__user-text">
           <span class="header__user-name" id="nav-user-nombre">Paola Estévez</span>
-          <span class="header__user-dni" id="nav-user-dni"><strong id="nav-user-dni-val">DNI: Pendiente</strong></span>
         </div>
       </div>
 
-      <!-- Estado de conexión API -->
-      <div class="header__status" id="api-status-badge" title="Conexión con Apps Script Perla Negra">
+      <!-- Estado de conexión API: solo círculo verde -->
+      <div class="header__status" id="api-status-badge" title="API Conectada" aria-label="API Conectada">
         <span class="status-dot"></span>
-        <span class="status-label">API Conectada</span>
       </div>
-
-      <!-- Acceso Rápido AntiTDAH -->
-      <a href="anti_tdah.html" target="_blank" class="header__status" style="text-decoration: none; color: inherit; border: 1px solid rgba(88, 166, 255, 0.4); background: rgba(88, 166, 255, 0.1); cursor: pointer;" title="Abrir Guía Rápida AntiTDAH">
-        <span>🧠</span>
-        <span class="status-label" style="color: #58a6ff; font-weight: 600;">AntiTDAH</span>
-      </a>
     </div>
   </header>
 
   <main class="main-container">
+    <!-- ========================================================
+         VISTA: REGISTRAR (CARGA TOTALMENTE MANUAL v2.0)
+         ======================================================== -->
+    <section id="seccion-registrar" class="view-panel" style="display: none;">
+      <!-- Tarjeta Formulario de Carga Manual -->
+      <div class="panel-card hero-card" id="card-form-manual">
+        <div class="hero-card__header hero-card__header--compact" id="header-form-manual" style="cursor: pointer; user-select: none;">
+          <div class="hero-card__info" style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
+            <div style="display: flex; align-items: center; gap: 0.65rem;">
+              <span class="badge badge--accent" style="font-size: 0.68rem; padding: 0.15rem 0.45rem;">Carga Manual</span>
+              <h2 class="view-title" style="font-size: 1.25rem; margin: 0;">Registrar Comprobante</h2>
+            </div>
+            <button type="button" class="btn-card-toggle" id="btn-toggle-form-manual" title="Contraer / Expandir formulario" aria-label="Contraer formulario">
+              <span class="toggle-icon">▲</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="body-form-manual" class="card-collapsible-body">
+          <form id="form-registro-manual" class="manual-form" novalidate>
+          <div class="manual-form-grid">
+            <!-- 1. Campaña -->
+            <div class="form-group">
+              <label for="manual-campana" class="form-label">
+                Campaña <span class="required">*</span>
+                <span class="hint-inline">(autocompletada)</span>
+              </label>
+              <div class="input-with-icon">
+                <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                </svg>
+                <input
+                  type="text"
+                  id="manual-campana"
+                  class="form-control"
+                  placeholder="Ej: 1126"
+                  required
+                  autocomplete="off"
+                />
+              </div>
+            </div>
+
+            <!-- 2. Fecha -->
+            <div class="form-group">
+              <label for="manual-fecha" class="form-label">
+                Fecha <span class="required">*</span>
+              </label>
+              <input
+                type="date"
+                id="manual-fecha"
+                class="form-control"
+                required
+              />
+            </div>
+
+            <!-- 3. Nombre (Cliente) con opción de Agregar Nuevo Cliente -->
+            <div class="form-group form-group--span-2">
+              <div class="form-label-row">
+                <label for="manual-nombre" class="form-label">
+                  Nombre (Cliente) <span class="required">*</span>
+                </label>
+                <button type="button" class="btn-link-action" id="btn-modal-nuevo-cliente">
+                  ➕ Agregar nuevo cliente
+                </button>
+              </div>
+              <div class="autocomplete-container">
+                <div class="input-with-icon">
+                  <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                    <circle cx="12" cy="7" r="4"></circle>
+                  </svg>
+                  <input
+                    type="text"
+                    id="manual-nombre"
+                    class="form-control"
+                    placeholder="Escribí para buscar o elegí de la lista (Ej: Vizoso, Perez)..."
+                    required
+                    autocomplete="off"
+                  />
+                  <button type="button" class="btn-autocomplete-toggle" id="btn-toggle-clientes" title="Ver clientes">▼</button>
+                </div>
+                <div id="clientes-autocomplete-dropdown" class="autocomplete-dropdown" hidden></div>
+              </div>
+            </div>
+
+            <!-- 4. Importe -->
+            <div class="form-group">
+              <label for="manual-importe" class="form-label">
+                Importe ($) <span class="required">*</span>
+              </label>
+              <div class="input-with-icon input-with-icon--prefix">
+                <span class="input-prefix">$</span>
+                <input
+                  type="number"
+                  id="manual-importe"
+                  step="0.01"
+                  min="0.01"
+                  class="form-control input-has-prefix"
+                  placeholder="0.00"
+                  required
+                />
+              </div>
+            </div>
+
+            <!-- 5. Destino (Desplegable: Empresa / Paola) -->
+            <div class="form-group">
+              <label for="manual-destino" class="form-label">
+                Destino <span class="required">*</span>
+              </label>
+              <select id="manual-destino" class="form-control form-select" required>
+                <option value="Empresa">🏢 Empresa</option>
+                <option value="Paola">👤 Paola</option>
+              </select>
+            </div>
+
+            <!-- 6. Líder (Desplegable) -->
+            <div class="form-group form-group--span-2">
+              <label for="manual-lider" class="form-label">
+                Líder <span class="required">*</span>
+              </label>
+              <select id="manual-lider" class="form-control form-select" required>
+                <option value="ESTEVEZ PAOLA">ESTEVEZ PAOLA</option>
+                <option value="TORRES">TORRES</option>
+                <option value="VIZOSO">VIZOSO</option>
+                <option value="BARROSO STEFANIA">BARROSO STEFANIA</option>
+                <option value="COTA ERICA">COTA ERICA</option>
+                <option value="MONTENEGRO MARIANA">MONTENEGRO MARIANA</option>
+                <option value="NECULMAN CLAUDIA">NECULMAN CLAUDIA</option>
+                <option value="OLMEDO">OLMEDO</option>
+                <option value="SOSA MARCELA">SOSA MARCELA</option>
+              </select>
+            </div>
+
+            <!-- 7. Observaciones (Ocupa todo el ancho) -->
+            <div class="form-group form-group--full">
+              <label for="manual-observaciones" class="form-label">
+                Observaciones <span class="hint-inline">(opcional)</span>
+              </label>
+              <div class="input-with-icon">
+                <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                  <polyline points="14 2 14 8 20 8"></polyline>
+                  <line x1="16" y1="13" x2="8" y2="13"></line>
+                  <line x1="16" y1="17" x2="8" y2="17"></line>
+                </svg>
+                <input
+                  type="text"
+                  id="manual-observaciones"
+                  class="form-control"
+                  placeholder="Observaciones o notas adicionales (opcional)..."
+                  autocomplete="off"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="manual-form-actions">
+            <button type="submit" class="btn btn--primary btn--lg" id="btn-guardar-manual">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+                <polyline points="17 21 17 13 7 13 7 21"></polyline>
+                <polyline points="7 3 7 8 15 8"></polyline>
+              </svg>
+              <span>Guardar Registro</span>
+            </button>
+            <button type="button" class="btn btn--outline" id="btn-limpiar-manual">
+              <span>Limpiar</span>
+            </button>
+          </div>
+
+          <div id="estado-registro-manual" class="alert-box" hidden role="status" aria-live="polite"></div>
+        </form>
+        </div> <!-- /#body-form-manual -->
+      </div>
+
+      <!-- Tarjeta Tabla Propia de Comprobantes Registrados -->
+      <div class="panel-card hero-card" id="card-tabla-manual" style="margin-top: 0.85rem;">
+        <div class="table-card-header" id="header-tabla-manual" style="cursor: pointer; user-select: none;">
+          <div class="table-card-header__info">
+            <h3 class="table-card-title" style="font-size: 1.25rem; margin: 0;">Comprobantes Registrados</h3>
+          </div>
+          <div class="table-card-actions" onclick="event.stopPropagation()">
+            <button type="button" class="btn btn--secondary" id="btn-exportar-excel-manual" title="Descargar comprobantes registrados en formato Excel (.xlsx)">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="8" y1="13" x2="16" y2="13"></line>
+                <line x1="8" y1="17" x2="16" y2="17"></line>
+              </svg>
+              <span>Exportar Excel</span>
+            </button>
+            <div class="stat-mini">
+              <span class="stat-mini__val" id="stat-manual-total">0</span>
+              <span class="stat-mini__lbl">Registros</span>
+            </div>
+            <div class="stat-mini stat-mini--highlight">
+              <span class="stat-mini__val" id="stat-manual-monto">$ 0</span>
+              <span class="stat-mini__lbl">Total</span>
+            </div>
+            <div class="stat-mini stat-mini--danger" id="box-stat-sin-archivo" title="Clic para filtrar comprobantes sin archivo coincidente en Drive">
+              <span class="stat-mini__val" id="stat-manual-sin-archivo" style="color: #DC2626;">0</span>
+              <span class="stat-mini__lbl" style="color: #DC2626;">Sin Archivo</span>
+            </div>
+            <button type="button" class="btn-card-toggle" id="btn-toggle-tabla-manual" title="Contraer / Expandir listado" aria-label="Contraer listado">
+              <span class="toggle-icon">▲</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="body-tabla-manual" class="card-collapsible-body">
+          <!-- Filtros de la Tabla -->
+          <div class="manual-filters-bar">
+            <div class="manual-filters-grid">
+              <!-- Filtro por Campaña -->
+              <div class="filter-col">
+                <label for="filtro-manual-campana" class="filter-label">Campaña:</label>
+                <select id="filtro-manual-campana" class="form-control form-control--sm">
+                  <option value="todas">Todas las Campañas</option>
+                </select>
+              </div>
+
+              <!-- Filtro por Líder -->
+              <div class="filter-col">
+                <label for="filtro-manual-lider" class="filter-label">Líder:</label>
+                <select id="filtro-manual-lider" class="form-control form-control--sm">
+                  <option value="todos">Todos los Líderes</option>
+                </select>
+              </div>
+
+              <!-- Filtro por Destino -->
+              <div class="filter-col">
+                <label for="filtro-manual-destino" class="filter-label">Destino:</label>
+                <select id="filtro-manual-destino" class="form-control form-control--sm">
+                  <option value="todos">Todos los Destinos</option>
+                  <option value="Empresa">🏢 Empresa</option>
+                  <option value="Paola">👤 Paola</option>
+                </select>
+              </div>
+
+              <!-- Filtro por Coincidencia de Archivo -->
+              <div class="filter-col">
+                <label for="filtro-manual-archivo" class="filter-label">Archivo:</label>
+                <select id="filtro-manual-archivo" class="form-control form-control--sm">
+                  <option value="todos">Todos</option>
+                  <option value="sin_archivo">⚠️ Sin Archivo</option>
+                  <option value="con_archivo">✓ Con Archivo</option>
+                </select>
+              </div>
+
+              <!-- Búsqueda rápida -->
+              <div class="filter-col filter-col--search">
+                <label for="filtro-manual-texto" class="filter-label">Buscar:</label>
+                <input
+                  type="text"
+                  id="filtro-manual-texto"
+                  class="form-control form-control--sm"
+                  placeholder="Nombre, importe..."
+                />
+              </div>
+            </div>
+          </div>
+
+          <!-- Tabla de Registros -->
+          <div class="table-container">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="th-clickable" data-sort="fecha">Fecha <span class="sort-indicator">⇅</span></th>
+                  <th class="th-clickable" data-sort="campana">Campaña <span class="sort-indicator">⇅</span></th>
+                  <th class="th-clickable" data-sort="lider">Líder <span class="sort-indicator">⇅</span></th>
+                  <th class="th-clickable" data-sort="nombre">Nombre (Cliente) <span class="sort-indicator">⇅</span></th>
+                  <th class="th-clickable" data-sort="destino">Destino <span class="sort-indicator">⇅</span></th>
+                  <th class="th-clickable text-right" data-sort="importe">Importe <span class="sort-indicator">⇅</span></th>
+                  <th>Observaciones</th>
+                  <th class="text-center" style="width: 70px;">Acción</th>
+                </tr>
+              </thead>
+              <tbody id="tabla-manual-body">
+                <!-- Se renderiza dinámicamente -->
+              </tbody>
+            </table>
+          </div>
+        </div> <!-- /#body-tabla-manual -->
+      </div>
+    </section>
+
     <!-- ========================================================
          VISTA 1: VER COMPROBANTES CARGADOS (SECCIÓN PRINCIPAL)
          ======================================================== -->
@@ -278,13 +569,10 @@
          ======================================================== -->
     <section id="seccion-cargar" class="view-panel">
       <div class="panel-card hero-card">
-        <div class="hero-card__header">
+        <div class="hero-card__header hero-card__header--compact">
           <div class="hero-card__info">
             <span class="badge badge--primary">Automatización</span>
             <h2 class="view-title">Carga Automática por Campaña</h2>
-            <p class="view-description">
-              Ingresá el número de Campaña (formato <strong>CnnAA</strong>, ej: <code>C1026</code> o <code>C1326</code>) para acceder a su carpeta en Google Drive y subir únicamente los comprobantes que falten, manteniendo un registro histórico.
-            </p>
           </div>
           <div class="hero-card__actions">
             <span class="drive-path-pill" id="drive-base-path-display" title="Google Drive Conectado">
@@ -293,62 +581,46 @@
           </div>
         </div>
 
-        <!-- Tarjeta de Usuario Responsable de Subida -->
-        <div class="upload-user-banner" id="banner-usuario-subida">
-          <div class="upload-user-banner__left">
-            <div class="upload-user-banner__icon" aria-hidden="true">👤</div>
-            <div class="upload-user-banner__details">
-              <span class="upload-user-banner__label">USUARIO SELECCIONADO PARA SUBIR A LA WEB</span>
-              <div class="upload-user-banner__title-row">
+        <!-- Contenedor Superior Dividido (Mitad Izquierda: Usuario | Mitad Derecha: Selección de Campaña y Escaneo) -->
+        <div class="campana-header-grid">
+          <!-- Mitad Izquierda: Tarjeta de Usuario Responsable de Subida -->
+          <div class="upload-user-banner" id="banner-usuario-subida">
+            <div class="upload-user-banner__left">
+              <div class="upload-user-banner__icon" aria-hidden="true">👤</div>
+              <div class="upload-user-banner__details">
                 <h3 class="upload-user-banner__name" id="user-subida-nombre">Paola Estévez</h3>
-                <span class="badge badge--warning" id="user-subida-dni-badge">
-                  <span id="user-subida-dni-text">DNI: Pendiente en .env</span>
-                </span>
               </div>
             </div>
           </div>
-          <div class="upload-user-banner__hint">
-            <span class="upload-user-banner__hint-text" id="user-subida-hint">Este DNI se utiliza automáticamente para identificar la subida de los comprobantes.</span>
-          </div>
-        </div>
 
-        <!-- Caja de Selección de Campaña -->
-        <div class="search-box">
-          <div class="search-box__input-wrap">
-            <label for="input-campana-code" class="search-box__label">Número de Campaña (CnnAA)</label>
-            <div class="input-with-icon">
-              <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-              </svg>
-              <input
-                id="input-campana-code"
-                type="text"
-                placeholder="Ejemplo: C1026 o C1326"
-                class="form-control"
-                maxlength="10"
-                style="text-transform: uppercase;"
-                autocomplete="off"
-              />
+          <!-- Mitad Derecha: Selección de Campaña con Desplegable y Botón Escanear -->
+          <div class="campana-picker-card">
+            <div class="campana-picker-card__select-col">
+              <label for="input-campana-code" class="campana-picker-card__label">Número de Campaña (CnnAA)</label>
+              <div class="input-with-icon">
+                <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                </svg>
+                <select
+                  id="input-campana-code"
+                  class="form-control form-select"
+                  aria-label="Seleccionar campaña para escanear"
+                >
+                  <option value="">Cargando campañas...</option>
+                </select>
+              </div>
             </div>
-          </div>
 
-          <div class="search-box__submit-wrap">
-            <button type="button" class="btn btn--primary btn--lg" id="btn-escanear-campana">
-              <span class="btn__spinner" aria-hidden="true"></span>
-              <svg class="btn__icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="11" cy="11" r="8"></circle>
-                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-              </svg>
-              <span class="btn__label">Escanear Carpeta de Campaña</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Campañas detectadas automáticamente en Google Drive -->
-        <div class="quick-tags" id="campanas-detectadas-wrap">
-          <span class="quick-tags__title">Campañas en Drive:</span>
-          <div id="campanas-tags-list" class="quick-tags__list">
-            <span style="font-size: 0.8rem; color: var(--gris-medio);">Buscando carpetas...</span>
+            <div class="campana-picker-card__action-col">
+              <button type="button" class="btn btn--primary btn-escanear-action" id="btn-escanear-campana">
+                <span class="btn__spinner" aria-hidden="true"></span>
+                <svg class="btn__icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <span class="btn__label">Escanear Carpeta de Campaña</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -368,10 +640,10 @@
             </div>
             <div class="client-info">
               <span class="client-info__label">Campaña Escaneada</span>
-              <h3 class="client-info__name" id="resumen-campana-codigo">C1026</h3>
+              <h3 class="client-info__name" id="resumen-campana-codigo">1126</h3>
               <p class="client-info__dni" id="resumen-campana-carpeta">Carpeta: —</p>
               <p class="client-info__dni" style="margin-top: 0.2rem; color: var(--azul-kaizuna); font-size: 0.8rem;">
-                Usuario: <strong id="resumen-usuario-nombre">Paola Estévez</strong> (<span id="resumen-usuario-dni">DNI: —</span>)
+                Usuario: <strong id="resumen-usuario-nombre">Paola Estévez</strong>
               </p>
             </div>
           </div>
@@ -406,6 +678,15 @@
             <button type="button" class="btn btn--outline btn--lg" id="btn-subir-faltantes" style="display: none;" title="Subir únicamente los comprobantes marcados con la casilla">
               <span class="btn__spinner" aria-hidden="true"></span>
               <span class="btn__label" id="label-subir-seleccionados">Subir Seleccionados</span>
+            </button>
+            <button type="button" class="btn btn--danger btn--lg" id="btn-forzar-subida" style="display: none;" title="Forzar la subida de los comprobantes seleccionados aunque su destino no sea Empresa">
+              <span class="btn__spinner" aria-hidden="true"></span>
+              <svg class="btn__icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                <line x1="12" y1="9" x2="12" y2="13"></line>
+                <line x1="12" y1="17" x2="12.01" y2="17"></line>
+              </svg>
+              <span class="btn__label" id="label-forzar-subida">Forzar Subida</span>
             </button>
             <button type="button" class="btn btn--secondary btn--lg" id="btn-generar-excel-campana" title="Generar y descargar Excel con el detalle de comprobantes">
               <span class="btn__spinner" aria-hidden="true"></span>
@@ -532,11 +813,70 @@
   <footer class="footer">
     <div class="footer__container">
       <p class="footer__text">
-        Sistema de Comprobantes Web · <strong>Perla Negra SRL</strong>
+        Sistema de Comprobantes · <strong>Costa Atlántica</strong>
       </p>
     </div>
   </footer>
 
-  <script src="app.js?v=20261124_05"></script>
+  <!-- Modal de Login Simulado (PostgreSQL / Supabase Ready) -->
+  <div id="modal-login" class="login-modal-overlay" hidden>
+    <div class="login-modal-card" role="dialog" aria-modal="true" aria-labelledby="login-title">
+      <button type="button" class="login-modal-close" id="btn-cerrar-login" aria-label="Cerrar">&times;</button>
+      <div class="login-modal-header">
+        <div class="login-logo-wrap">
+          <img src="assets/logo_costa_atlantica.png" alt="Costa Atlántica" class="login-logo" />
+        </div>
+        <h2 id="login-title" class="login-title">Iniciar Sesión</h2>
+        <p class="login-subtitle">Sistema Comprobantes v2.0</p>
+      </div>
+      <form id="form-login" class="login-form">
+        <div class="login-form-group">
+          <label for="login-username" class="login-label">Usuario</label>
+          <input type="text" id="login-username" class="form-control" placeholder="Ej: paola" value="Paola Estévez" required autocomplete="username" />
+        </div>
+        <div class="login-form-group">
+          <label for="login-password" class="login-label">Contraseña</label>
+          <input type="password" id="login-password" class="form-control" placeholder="••••••••" value="perlanegra2026" required autocomplete="current-password" />
+        </div>
+        <div class="login-form-actions">
+          <button type="submit" class="btn btn--primary btn--block" id="btn-submit-login">
+            <span>Ingresar</span>
+          </button>
+        </div>
+        <p class="login-simulado-notice">
+          🔒 Login simulado (preparado para base de datos PostgreSQL / Supabase)
+        </p>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Agregar Nuevo Cliente -->
+  <div id="modal-nuevo-cliente" class="login-modal-overlay" hidden>
+    <div class="login-modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-cliente-title">
+      <button type="button" class="login-modal-close" id="btn-cerrar-modal-cliente" aria-label="Cerrar">&times;</button>
+      <div class="login-modal-header">
+        <h2 id="modal-cliente-title" class="login-title" style="font-size: 1.35rem;">➕ Agregar Nuevo Cliente</h2>
+        <p class="login-subtitle">Base de Clientes Comprobantes v2.0</p>
+      </div>
+      <form id="form-nuevo-cliente" class="login-form">
+        <div class="login-form-group">
+          <label for="nuevo-cliente-nombre" class="login-label">Nombre del Cliente / Revendedor <span class="required">*</span></label>
+          <input type="text" id="nuevo-cliente-nombre" class="form-control" placeholder="Ej: MARIA PEREZ" required autocomplete="off" />
+        </div>
+        <div class="login-form-group">
+          <label for="nuevo-cliente-dni" class="login-label">DNI (Opcional)</label>
+          <input type="text" id="nuevo-cliente-dni" class="form-control" placeholder="Ej: 32123456" autocomplete="off" />
+        </div>
+        <div class="login-form-actions">
+          <button type="submit" class="btn btn--primary btn--block" id="btn-guardar-cliente">
+            <span>Guardar y Seleccionar</span>
+          </button>
+        </div>
+        <div id="estado-nuevo-cliente" class="alert-box" hidden style="margin-top: 0.5rem;"></div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="app.js?v=20261130_07"></script>
 </body>
 </html>

@@ -1,0 +1,805 @@
+/**
+ * Módulo de Carga Manual v2.0
+ * Comprobantes · Perla Negra SRL
+ */
+
+import {
+  getApiBaseUrl,
+  fetchDestinos,
+  fetchLideres,
+  fetchClientes,
+  postNuevoCliente,
+  fetchRegistrosManuales,
+  postRegistroManual,
+  deleteRegistroManual
+} from "./api-client.js";
+
+import { formatearMoneda, escaparHtml, escaparAtributo } from "./state.js";
+
+const STORAGE_KEY_LAST_CAMPANA = "comprobantes_v2_last_campana";
+
+const manualState = {
+  destinos: [],
+  lideres: [],
+  clientes: [],
+  registros: [],
+  filtros: {
+    campana: "todas",
+    lider: "todos",
+    destino: "todos",
+    archivo: "todos",
+    texto: ""
+  },
+  orden: {
+    campo: "campana",
+    asc: false
+  }
+};
+
+export async function setupManualModule() {
+  const form = document.getElementById("form-registro-manual");
+  if (!form) return;
+
+  const inputCampana = document.getElementById("manual-campana");
+  const inputFecha = document.getElementById("manual-fecha");
+  const inputNombre = document.getElementById("manual-nombre");
+  const inputImporte = document.getElementById("manual-importe");
+  const selectDestino = document.getElementById("manual-destino");
+  const selectLider = document.getElementById("manual-lider");
+  const inputObservaciones = document.getElementById("manual-observaciones");
+  const btnLimpiar = document.getElementById("btn-limpiar-manual");
+  const btnExportarExcel = document.getElementById("btn-exportar-excel-manual");
+  const estadoAlerta = document.getElementById("estado-registro-manual");
+
+  // Modal Nuevo Cliente
+  const modalCliente = document.getElementById("modal-nuevo-cliente");
+  const btnModalCliente = document.getElementById("btn-modal-nuevo-cliente");
+  const btnCerrarModalCliente = document.getElementById("btn-cerrar-modal-cliente");
+  const formNuevoCliente = document.getElementById("form-nuevo-cliente");
+  const inputNuevoNombre = document.getElementById("nuevo-cliente-nombre");
+  const inputNuevoDni = document.getElementById("nuevo-cliente-dni");
+  const estadoNuevoCliente = document.getElementById("estado-nuevo-cliente");
+
+  // Filtros
+  const filtroCampana = document.getElementById("filtro-manual-campana");
+  const filtroLider = document.getElementById("filtro-manual-lider");
+  const filtroDestino = document.getElementById("filtro-manual-destino");
+  const filtroArchivo = document.getElementById("filtro-manual-archivo");
+  const filtroTexto = document.getElementById("filtro-manual-texto");
+  const statBoxSinArchivo = document.getElementById("box-stat-sin-archivo");
+
+  // Toggle colapsar / expandir tarjetas
+  const btnToggleForm = document.getElementById("btn-toggle-form-manual");
+  const headerForm = document.getElementById("header-form-manual");
+  const bodyForm = document.getElementById("body-form-manual");
+  const btnToggleTabla = document.getElementById("btn-toggle-tabla-manual");
+  const headerTabla = document.getElementById("header-tabla-manual");
+  const bodyTabla = document.getElementById("body-tabla-manual");
+
+  // Autocompletado interactivo de Clientes
+  const dropdownClientes = document.getElementById("clientes-autocomplete-dropdown");
+  let selectedIndex = -1;
+  let currentMatches = [];
+
+  // Pre-cargar valores por defecto
+  const hoyIso = new Date().toISOString().split("T")[0];
+  if (inputFecha && !inputFecha.value) inputFecha.value = hoyIso;
+
+  const ultimaCampana = (localStorage.getItem(STORAGE_KEY_LAST_CAMPANA) || "1126").replace(/^C/i, "");
+  if (inputCampana && !inputCampana.value) inputCampana.value = ultimaCampana;
+
+  // Cargar datos iniciales desde el backend
+  await cargarCatalogos();
+  await cargarRegistros();
+
+  function normalizarTexto(txt) {
+    return (txt || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .trim();
+  }
+
+  function cerrarDropdown() {
+    if (dropdownClientes) {
+      dropdownClientes.hidden = true;
+      dropdownClientes.innerHTML = "";
+    }
+    selectedIndex = -1;
+    currentMatches = [];
+  }
+
+  function seleccionarCliente(nombre) {
+    if (inputNombre) {
+      inputNombre.value = nombre;
+    }
+    cerrarDropdown();
+    if (inputImporte) {
+      inputImporte.focus();
+      inputImporte.select();
+    }
+  }
+
+  function resaltarCoincidencia(texto, query) {
+    if (!query) return escaparHtml(texto);
+    const normTexto = normalizarTexto(texto);
+    const normQuery = normalizarTexto(query);
+    const idx = normTexto.indexOf(normQuery);
+    if (idx === -1) return escaparHtml(texto);
+
+    const antes = texto.substring(0, idx);
+    const match = texto.substring(idx, idx + query.length);
+    const despues = texto.substring(idx + query.length);
+    return `${escaparHtml(antes)}<mark>${escaparHtml(match)}</mark>${escaparHtml(despues)}`;
+  }
+
+  function actualizarAutocompletadoClientes(forzarApertura = false) {
+    if (!inputNombre || !dropdownClientes) return;
+    const rawVal = (inputNombre.value || "").trim();
+    const query = normalizarTexto(rawVal);
+
+    if (query.length < 1 && !forzarApertura) {
+      cerrarDropdown();
+      return;
+    }
+
+    let starts = [];
+    let contains = [];
+
+    if (query.length === 0) {
+      currentMatches = manualState.clientes.slice(0, 35);
+    } else {
+      for (const c of manualState.clientes) {
+        const normNombre = normalizarTexto(c.nombre);
+        const nroStr = c.nro_cliente ? String(c.nro_cliente) : "";
+        if (normNombre.startsWith(query) || nroStr.startsWith(query)) {
+          starts.push(c);
+        } else if (normNombre.includes(query) || nroStr.includes(query)) {
+          contains.push(c);
+        }
+        if (starts.length + contains.length >= 50) break;
+      }
+      currentMatches = [...starts, ...contains].slice(0, 35);
+    }
+
+    selectedIndex = -1;
+
+    if (currentMatches.length === 0) {
+      dropdownClientes.innerHTML = `
+        <div class="autocomplete-empty">
+          <div>No se encontró <strong>"${escaparHtml(rawVal)}"</strong> en la base de datos PostgreSQL.</div>
+          <button type="button" class="autocomplete-empty-action" id="btn-crear-cliente-inline">
+            ➕ Crear "${escaparHtml(rawVal.toUpperCase())}" como nuevo cliente
+          </button>
+        </div>
+      `;
+      dropdownClientes.hidden = false;
+
+      const btnInline = document.getElementById("btn-crear-cliente-inline");
+      if (btnInline) {
+        btnInline.addEventListener("click", () => {
+          cerrarDropdown();
+          if (modalCliente) {
+            modalCliente.hidden = false;
+            if (inputNuevoNombre) {
+              inputNuevoNombre.value = rawVal.toUpperCase();
+              inputNuevoNombre.focus();
+            }
+          }
+        });
+      }
+      return;
+    }
+
+    const headerHtml = `
+      <div class="autocomplete-header">
+        <span>${query.length === 0 ? `Catálogo (${manualState.clientes.length} clientes)` : `Resultados (${currentMatches.length})`}</span>
+        <span class="autocomplete-hint">${query.length === 0 ? "Escribí nombre o nro de cuenta" : "Clic o Enter para elegir"}</span>
+      </div>
+    `;
+
+    const itemsHtml = currentMatches.map((c, i) => `
+      <div class="autocomplete-item" data-index="${i}" data-nombre="${escaparHtml(c.nombre)}">
+        <div class="autocomplete-item-main">
+          <span>${query.length > 0 ? resaltarCoincidencia(c.nombre, rawVal) : escaparHtml(c.nombre)}</span>
+        </div>
+        <div class="autocomplete-item-tags">
+          ${c.nro_cliente ? `<span class="autocomplete-item-meta" title="Nro de Cliente">Cta: ${escaparHtml(String(c.nro_cliente))}</span>` : ""}
+          ${c.telefono ? `<span class="autocomplete-item-meta autocomplete-item-meta--phone" title="Teléfono">📞 ${escaparHtml(c.telefono)}</span>` : ""}
+          ${c.dni ? `<span class="autocomplete-item-meta" title="DNI">DNI: ${escaparHtml(c.dni)}</span>` : ""}
+        </div>
+      </div>
+    `).join("");
+
+    dropdownClientes.innerHTML = headerHtml + itemsHtml;
+    dropdownClientes.hidden = false;
+
+    dropdownClientes.querySelectorAll(".autocomplete-item").forEach((itemEl) => {
+      itemEl.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        const nom = itemEl.getAttribute("data-nombre");
+        if (nom) seleccionarCliente(nom);
+      });
+    });
+  }
+
+  function actualizarSeleccionVisual() {
+    if (!dropdownClientes) return;
+    const items = dropdownClientes.querySelectorAll(".autocomplete-item");
+    items.forEach((itemEl, idx) => {
+      if (idx === selectedIndex) {
+        itemEl.classList.add("is-selected");
+        itemEl.scrollIntoView({ block: "nearest" });
+      } else {
+        itemEl.classList.remove("is-selected");
+      }
+    });
+  }
+
+  const btnToggleClientes = document.getElementById("btn-toggle-clientes");
+  if (btnToggleClientes) {
+    btnToggleClientes.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (dropdownClientes && !dropdownClientes.hidden) {
+        cerrarDropdown();
+      } else {
+        if (inputNombre) inputNombre.focus();
+        actualizarAutocompletadoClientes(true);
+      }
+    });
+  }
+
+  if (inputNombre) {
+    inputNombre.addEventListener("input", () => actualizarAutocompletadoClientes(true));
+    inputNombre.addEventListener("focus", () => actualizarAutocompletadoClientes(true));
+    inputNombre.addEventListener("click", () => actualizarAutocompletadoClientes(true));
+    inputNombre.addEventListener("keydown", (e) => {
+      if (!dropdownClientes || dropdownClientes.hidden || currentMatches.length === 0) {
+        if (e.key === "ArrowDown") {
+          actualizarAutocompletadoClientes(true);
+        }
+        return;
+      }
+
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        selectedIndex = (selectedIndex + 1) % currentMatches.length;
+        actualizarSeleccionVisual();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        selectedIndex = (selectedIndex - 1 + currentMatches.length) % currentMatches.length;
+        actualizarSeleccionVisual();
+      } else if (e.key === "Enter" || e.key === "Tab") {
+        if (selectedIndex >= 0 && selectedIndex < currentMatches.length) {
+          e.preventDefault();
+          seleccionarCliente(currentMatches[selectedIndex].nombre);
+        } else if (currentMatches.length === 1 && e.key === "Enter") {
+          e.preventDefault();
+          seleccionarCliente(currentMatches[0].nombre);
+        }
+      } else if (e.key === "Escape") {
+        cerrarDropdown();
+      }
+    });
+  }
+
+  // Cerrar dropdown si se hace click fuera
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".autocomplete-container")) {
+      cerrarDropdown();
+    }
+  });
+
+  // 1. Envío del Formulario de Registro
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    let campana = (inputCampana.value || "").trim().toUpperCase();
+    if (campana.startsWith("C")) campana = campana.substring(1);
+    const fecha = inputFecha.value || hoyIso;
+    const nombre = (inputNombre.value || "").trim().toUpperCase();
+    const importe = parseFloat(inputImporte.value);
+    const destino = selectDestino ? selectDestino.value : "Empresa";
+    const lider = (selectLider ? selectLider.value : "ESTEVEZ PAOLA") || "ESTEVEZ PAOLA";
+    const observaciones = (inputObservaciones?.value || "").trim();
+
+    if (!campana || !nombre || isNaN(importe) || importe <= 0 || !destino) {
+      mostrarAlerta("Por favor completá todos los campos obligatorios (*).", "warning");
+      return;
+    }
+
+    try {
+      const res = await postRegistroManual({
+        campana,
+        fecha,
+        nombre,
+        importe,
+        destino,
+        lider,
+        observaciones
+      });
+
+      if (res && res.ok && res.registro) {
+        // Recordar la campaña para las próximas cargas automáticas
+        localStorage.setItem(STORAGE_KEY_LAST_CAMPANA, campana);
+
+        // Si el cliente no estaba en el catálogo, agregarlo en memoria
+        if (!manualState.clientes.some((c) => c.nombre === nombre)) {
+          manualState.clientes.push({ id: Date.now(), nombre });
+          manualState.clientes.sort((a, b) => a.nombre.localeCompare(b.nombre));
+        }
+
+        // Si el líder no estaba en el catálogo, agregarlo
+        if (!manualState.lideres.some((l) => l.nombre === lider)) {
+          manualState.lideres.push({ id: Date.now(), nombre: lider });
+          renderLideresSelect();
+        }
+
+        manualState.registros.unshift(res.registro);
+        actualizarFiltrosSelectores();
+        renderTablaManual();
+
+        mostrarAlerta(`✓ Comprobante de ${nombre} por ${formatearMoneda(importe)} registrado con éxito.`, "success");
+
+        // Limpiar solo los campos específicos para permitir carga rápida consecutiva
+        inputNombre.value = "";
+        inputImporte.value = "";
+        if (inputObservaciones) inputObservaciones.value = "";
+        cerrarDropdown();
+        inputNombre.focus();
+      } else {
+        mostrarAlerta(`Error: ${res.error || "No se pudo guardar el registro"}`, "danger");
+      }
+    } catch (err) {
+      console.error("Error guardando comprobante manual:", err);
+      mostrarAlerta("Error al conectar con el servidor local.", "danger");
+    }
+  });
+
+  // 2. Botón Limpiar
+  if (btnLimpiar) {
+    btnLimpiar.addEventListener("click", () => {
+      inputNombre.value = "";
+      inputImporte.value = "";
+      if (inputObservaciones) inputObservaciones.value = "";
+      inputFecha.value = hoyIso;
+      if (selectLider) {
+        const def = manualState.lideres.find((l) => l.nombre === "ESTEVEZ PAOLA") || manualState.lideres[0];
+        if (def) selectLider.value = def.nombre;
+      }
+      cerrarDropdown();
+      ocultarAlerta();
+      inputNombre.focus();
+    });
+  }
+
+  // 3. Modal Nuevo Cliente
+  if (btnModalCliente && modalCliente) {
+    btnModalCliente.addEventListener("click", () => {
+      modalCliente.hidden = false;
+      if (inputNuevoNombre) {
+        inputNuevoNombre.value = (inputNombre.value || "").trim().toUpperCase();
+        inputNuevoNombre.focus();
+      }
+      if (estadoNuevoCliente) estadoNuevoCliente.hidden = true;
+    });
+  }
+
+  if (btnCerrarModalCliente && modalCliente) {
+    btnCerrarModalCliente.addEventListener("click", () => {
+      modalCliente.hidden = true;
+    });
+  }
+
+  if (modalCliente) {
+    modalCliente.addEventListener("click", (e) => {
+      if (e.target === modalCliente) modalCliente.hidden = true;
+    });
+  }
+
+  if (formNuevoCliente) {
+    formNuevoCliente.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const nom = (inputNuevoNombre.value || "").trim().toUpperCase();
+      const dni = (inputNuevoDni.value || "").trim();
+      if (!nom) return;
+
+      try {
+        const res = await postNuevoCliente(nom, dni);
+        if (res && res.ok && res.cliente) {
+          if (!manualState.clientes.some((c) => c.nombre === nom)) {
+            manualState.clientes.push(res.cliente);
+            manualState.clientes.sort((a, b) => a.nombre.localeCompare(b.nombre));
+          }
+          if (inputNombre) {
+            inputNombre.value = nom;
+          }
+          cerrarDropdown();
+          modalCliente.hidden = true;
+          inputImporte.focus();
+        }
+      } catch (err) {
+        console.error("Error creando cliente:", err);
+      }
+    });
+  }
+
+  // 4. Filtros
+  if (filtroCampana) {
+    filtroCampana.addEventListener("change", (e) => {
+      manualState.filtros.campana = e.target.value;
+      renderTablaManual();
+    });
+  }
+
+  if (filtroLider) {
+    filtroLider.addEventListener("change", (e) => {
+      manualState.filtros.lider = e.target.value;
+      renderTablaManual();
+    });
+  }
+
+  if (filtroDestino) {
+    filtroDestino.addEventListener("change", (e) => {
+      manualState.filtros.destino = e.target.value;
+      renderTablaManual();
+    });
+  }
+
+  if (filtroArchivo) {
+    filtroArchivo.addEventListener("change", (e) => {
+      manualState.filtros.archivo = e.target.value;
+      renderTablaManual();
+    });
+  }
+
+  if (statBoxSinArchivo) {
+    statBoxSinArchivo.addEventListener("click", () => {
+      if (manualState.filtros.archivo === "sin_archivo") {
+        manualState.filtros.archivo = "todos";
+      } else {
+        manualState.filtros.archivo = "sin_archivo";
+      }
+      if (filtroArchivo) filtroArchivo.value = manualState.filtros.archivo;
+      renderTablaManual();
+    });
+  }
+
+  if (filtroTexto) {
+    filtroTexto.addEventListener("input", (e) => {
+      manualState.filtros.texto = (e.target.value || "").toLowerCase().trim();
+      renderTablaManual();
+    });
+  }
+
+  // Colapsar y expandir Formulario
+  function toggleFormCollapse() {
+    if (!bodyForm) return;
+    const isHidden = bodyForm.classList.toggle("is-collapsed");
+    const icon = btnToggleForm ? btnToggleForm.querySelector(".toggle-icon") : null;
+    if (icon) icon.textContent = isHidden ? "▼" : "▲";
+  }
+  if (btnToggleForm) btnToggleForm.addEventListener("click", (e) => { e.stopPropagation(); toggleFormCollapse(); });
+  if (headerForm) headerForm.addEventListener("click", toggleFormCollapse);
+
+  // Colapsar y expandir Tabla
+  function toggleTablaCollapse() {
+    if (!bodyTabla) return;
+    const isHidden = bodyTabla.classList.toggle("is-collapsed");
+    const icon = btnToggleTabla ? btnToggleTabla.querySelector(".toggle-icon") : null;
+    if (icon) icon.textContent = isHidden ? "▼" : "▲";
+  }
+  if (btnToggleTabla) btnToggleTabla.addEventListener("click", (e) => { e.stopPropagation(); toggleTablaCollapse(); });
+  if (headerTabla) headerTabla.addEventListener("click", toggleTablaCollapse);
+
+  // 4.1 Botón Exportar Excel con filtros y orden activo
+  if (btnExportarExcel) {
+    btnExportarExcel.addEventListener("click", () => {
+      const campana = (filtroCampana ? filtroCampana.value : manualState.filtros.campana) || "todas";
+      const lider = (filtroLider ? filtroLider.value : manualState.filtros.lider) || "todos";
+      const destino = (filtroDestino ? filtroDestino.value : manualState.filtros.destino) || "todos";
+      const archivo = (filtroArchivo ? filtroArchivo.value : manualState.filtros.archivo) || "todos";
+      const q = (filtroTexto ? filtroTexto.value : manualState.filtros.texto) || "";
+      const orden = manualState.orden.campo || "campana";
+      const asc = manualState.orden.asc !== false;
+
+      const params = new URLSearchParams({
+        campana,
+        lider,
+        destino,
+        archivo,
+        q,
+        orden,
+        asc: asc ? "true" : "false"
+      });
+      window.location.href = `${getApiBaseUrl()}/api/exportar-excel-manual?${params.toString()}`;
+    });
+  }
+
+  // 5. Botones de Orden Rápido
+  document.querySelectorAll(".sort-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const campo = btn.getAttribute("data-sort");
+      if (manualState.orden.campo === campo) {
+        manualState.orden.asc = !manualState.orden.asc;
+      } else {
+        manualState.orden.campo = campo;
+        manualState.orden.asc = true;
+      }
+      actualizarIndicadoresOrden();
+      renderTablaManual();
+    });
+  });
+
+  // Cabeceras de tabla clickeables para ordenar
+  document.querySelectorAll("#seccion-registrar .th-clickable").forEach((th) => {
+    th.addEventListener("click", () => {
+      const campo = th.getAttribute("data-sort");
+      if (manualState.orden.campo === campo) {
+        manualState.orden.asc = !manualState.orden.asc;
+      } else {
+        manualState.orden.campo = campo;
+        manualState.orden.asc = true;
+      }
+      actualizarIndicadoresOrden();
+      renderTablaManual();
+    });
+  });
+
+  // Funciones internas auxiliares
+  function mostrarAlerta(msg, tipo = "info") {
+    if (!estadoAlerta) return;
+    estadoAlerta.hidden = false;
+    estadoAlerta.className = `alert-box alert-box--${tipo}`;
+    estadoAlerta.textContent = msg;
+  }
+
+  function ocultarAlerta() {
+    if (!estadoAlerta) return;
+    estadoAlerta.hidden = true;
+    estadoAlerta.textContent = "";
+  }
+}
+
+async function cargarCatalogos() {
+  try {
+    const [resDestinos, resLideres, resClientes] = await Promise.all([
+      fetchDestinos().catch(() => ({ destinos: [] })),
+      fetchLideres().catch(() => ({ lideres: [] })),
+      fetchClientes().catch(() => ({ clientes: [] }))
+    ]);
+
+    if (resDestinos && resDestinos.ok && resDestinos.destinos) {
+      manualState.destinos = resDestinos.destinos;
+      renderDestinosSelect();
+    }
+
+    if (resLideres && resLideres.ok && resLideres.lideres) {
+      manualState.lideres = resLideres.lideres;
+      renderLideresSelect();
+    }
+
+    if (resClientes && resClientes.ok && resClientes.clientes) {
+      manualState.clientes = resClientes.clientes;
+    }
+  } catch (e) {
+    console.warn("No se pudieron cargar todos los catálogos de carga manual:", e);
+  }
+}
+
+async function cargarRegistros() {
+  try {
+    const res = await fetchRegistrosManuales();
+    if (res && res.ok && Array.isArray(res.registros)) {
+      manualState.registros = res.registros;
+      actualizarFiltrosSelectores();
+      renderTablaManual();
+    }
+  } catch (e) {
+    console.warn("No se pudieron cargar los registros manuales:", e);
+  }
+}
+
+function renderDestinosSelect() {
+  const sel = document.getElementById("manual-destino");
+  if (!sel) return;
+  sel.innerHTML = manualState.destinos.map((d) => `
+    <option value="${escaparHtml(d.nombre)}">${d.nombre === "Empresa" ? "🏢 " : "👤 "}${escaparHtml(d.nombre)}</option>
+  `).join("");
+}
+
+function renderLideresSelect() {
+  const sel = document.getElementById("manual-lider");
+  if (!sel) return;
+  const currentVal = sel.value;
+  sel.innerHTML = manualState.lideres.map((l) => `
+    <option value="${escaparHtml(l.nombre)}">${escaparHtml(l.nombre)}</option>
+  `).join("");
+
+  if (currentVal && manualState.lideres.some((l) => l.nombre === currentVal)) {
+    sel.value = currentVal;
+  } else if (manualState.lideres.length > 0) {
+    const def = manualState.lideres.find((l) => l.nombre === "ESTEVEZ PAOLA") || manualState.lideres[0];
+    if (def) sel.value = def.nombre;
+  }
+}
+
+function actualizarFiltrosSelectores() {
+  // 1. Selector de Campañas
+  const selCamp = document.getElementById("filtro-manual-campana");
+  if (selCamp) {
+    const campanasUnicas = Array.from(new Set(manualState.registros.map((r) => r.campana).filter(Boolean))).sort();
+    const actualVal = selCamp.value;
+    selCamp.innerHTML = `
+      <option value="todas">Todas las Campañas</option>
+      ${campanasUnicas.map((c) => `<option value="${escaparHtml(c)}">${escaparHtml(c)}</option>`).join("")}
+    `;
+    if (campanasUnicas.includes(actualVal)) selCamp.value = actualVal;
+  }
+
+  // 2. Selector de Líderes
+  const selLider = document.getElementById("filtro-manual-lider");
+  if (selLider) {
+    const lideresUnicos = Array.from(new Set([
+      ...manualState.lideres.map((l) => l.nombre),
+      ...manualState.registros.map((r) => r.lider).filter(Boolean)
+    ])).sort();
+    const actualVal = selLider.value;
+    selLider.innerHTML = `
+      <option value="todos">Todos los Líderes</option>
+      ${lideresUnicos.map((l) => `<option value="${escaparHtml(l)}">${escaparHtml(l)}</option>`).join("")}
+    `;
+    if (lideresUnicos.includes(actualVal)) selLider.value = actualVal;
+  }
+}
+
+function actualizarIndicadoresOrden() {
+  const campoActual = manualState.orden.campo;
+  const asc = manualState.orden.asc;
+
+  // Actualizar sort pills
+  document.querySelectorAll(".sort-pill").forEach((btn) => {
+    const campo = btn.getAttribute("data-sort");
+    const esActivo = campo === campoActual;
+    btn.classList.toggle("is-active", esActivo);
+    const arrow = btn.querySelector(".sort-arrow");
+    if (arrow) {
+      arrow.textContent = esActivo ? (asc ? "▲" : "▼") : "⇅";
+    }
+  });
+
+  // Actualizar th-clickable
+  document.querySelectorAll("#seccion-registrar .th-clickable").forEach((th) => {
+    const campo = th.getAttribute("data-sort");
+    const esActivo = campo === campoActual;
+    const ind = th.querySelector(".sort-indicator");
+    if (ind) {
+      ind.textContent = esActivo ? (asc ? "▲" : "▼") : "⇅";
+      ind.style.color = esActivo ? "var(--azul-kaizuna)" : "";
+      ind.style.fontWeight = esActivo ? "700" : "";
+    }
+  });
+}
+
+function renderTablaManual() {
+  const tbody = document.getElementById("tabla-manual-body");
+  const statTotal = document.getElementById("stat-manual-total");
+  const statMonto = document.getElementById("stat-manual-monto");
+  if (!tbody) return;
+
+  // Filtrado
+  const f = manualState.filtros;
+  let filtrados = manualState.registros.filter((r) => {
+    if (f.campana !== "todas" && r.campana !== f.campana) return false;
+    if (f.lider !== "todos" && r.lider !== f.lider) return false;
+    if (f.destino !== "todos" && r.destino !== f.destino) return false;
+    if (f.archivo === "sin_archivo" && r.tieneArchivo) return false;
+    if (f.archivo === "con_archivo" && !r.tieneArchivo) return false;
+    if (f.texto) {
+      const txt = `${r.nombre} ${r.campana} ${r.lider} ${r.importe} ${r.observaciones || ''}`.toLowerCase();
+      if (!txt.includes(f.texto)) return false;
+    }
+    return true;
+  });
+
+  // Ordenamiento
+  const campo = manualState.orden.campo;
+  const factor = manualState.orden.asc ? 1 : -1;
+
+  filtrados.sort((a, b) => {
+    let valA = a[campo] || "";
+    let valB = b[campo] || "";
+
+    if (campo === "importe") {
+      return (Number(valA) - Number(valB)) * factor;
+    }
+    if (typeof valA === "string") {
+      return valA.localeCompare(valB, "es", { sensitivity: "base" }) * factor;
+    }
+    return (valA > valB ? 1 : -1) * factor;
+  });
+
+  // Métricas
+  const totalImporte = filtrados.reduce((acc, r) => acc + (Number(r.importe) || 0), 0);
+  if (statTotal) statTotal.textContent = filtrados.length;
+  if (statMonto) statMonto.textContent = formatearMoneda(totalImporte);
+
+  const totalSinArchivo = manualState.registros.filter((r) => !r.tieneArchivo).length;
+  const statSinArchivo = document.getElementById("stat-manual-sin-archivo");
+  if (statSinArchivo) statSinArchivo.textContent = totalSinArchivo;
+
+  if (filtrados.length === 0) {
+    tbody.innerHTML = `
+      <tr>
+        <td colspan="8" class="text-center" style="padding: 2.5rem 1rem; color: var(--gris-medio);">
+          <div style="font-size: 1.8rem; margin-bottom: 0.5rem;">📋</div>
+          <p style="font-weight: 500;">No hay comprobantes que coincidan con los filtros aplicados.</p>
+        </td>
+      </tr>
+    `;
+    return;
+  }
+
+  tbody.innerHTML = filtrados.map((r) => {
+    const esEmpresa = r.destino === "Empresa";
+    const badgeClass = esEmpresa ? "dest-badge--empresa" : "dest-badge--paola";
+    const badgeIcon = esEmpresa ? "🏢" : "👤";
+
+    const tieneArchivo = Boolean(r.tieneArchivo);
+    const rowClass = tieneArchivo ? "" : "row--sin-archivo";
+
+    const nombreHtml = `
+      <div class="nombre-cliente-wrapper">
+        <span class="nombre-cliente-text">${escaparHtml(r.nombre)}</span>
+        ${tieneArchivo
+          ? `<span class="subtexto-con-archivo" title="Archivo coincidente en carpeta: ${escaparAtributo(r.archivoCoincidente || '')}">✓ En carpeta</span>`
+          : `<span class="subtexto-sin-archivo" title="Sin archivo coincidente en carpeta (Campaña, Nombre, Importe o Destino)">⚠️ Sin Archivo</span>`
+        }
+      </div>
+    `;
+
+    return `
+      <tr class="${rowClass}">
+        <td><strong>${escaparHtml(r.fecha || "—")}</strong></td>
+        <td><span class="badge badge--accent">${escaparHtml(r.campana)}</span></td>
+        <td>${escaparHtml(r.lider || "ESTEVEZ PAOLA")}</td>
+        <td>${nombreHtml}</td>
+        <td>
+          <span class="${badgeClass}">
+            ${badgeIcon} ${escaparHtml(r.destino)}
+          </span>
+        </td>
+        <td class="text-right" style="font-weight: 700; color: var(--azul-kaizuna); font-size: 0.98rem;">
+          ${formatearMoneda(r.importe)}
+        </td>
+        <td>
+          <span class="obs-cell" title="${escaparHtml(r.observaciones || '')}">
+            ${r.observaciones ? escaparHtml(r.observaciones) : '<span style="color: #CBD5E1;">—</span>'}
+          </span>
+        </td>
+        <td class="text-center">
+          <button type="button" class="btn-del-action" title="Eliminar registro" onclick="window.eliminarRegistroManual('${r.id}', '${escaparHtml(r.nombre)}', ${r.importe})">
+            🗑️
+          </button>
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+// Acción de eliminar registro
+window.eliminarRegistroManual = async function (id, nombre, importe) {
+  const confirmMsg = `¿Deseas eliminar el registro de ${nombre} por ${formatearMoneda(importe)}?`;
+  if (!confirm(confirmMsg)) return;
+
+  try {
+    const res = await deleteRegistroManual(id);
+    if (res && res.ok) {
+      manualState.registros = manualState.registros.filter((r) => r.id !== id);
+      actualizarFiltrosSelectores();
+      renderTablaManual();
+    }
+  } catch (err) {
+    console.error("Error eliminando registro:", err);
+    alert("No se pudo eliminar el registro en el servidor.");
+  }
+};
