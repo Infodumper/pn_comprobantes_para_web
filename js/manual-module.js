@@ -11,7 +11,8 @@ import {
   postNuevoCliente,
   fetchRegistrosManuales,
   postRegistroManual,
-  deleteRegistroManual
+  deleteRegistroManual,
+  cambiarEstadoRegistroManual
 } from "./api-client.js";
 
 import { formatearMoneda, escaparHtml, escaparAtributo } from "./state.js";
@@ -28,6 +29,7 @@ const manualState = {
     lider: "todos",
     destino: "todos",
     archivo: "todos",
+    estado: "todos",
     texto: ""
   },
   orden: {
@@ -46,6 +48,7 @@ export async function setupManualModule() {
   const inputImporte = document.getElementById("manual-importe");
   const selectDestino = document.getElementById("manual-destino");
   const selectLider = document.getElementById("manual-lider");
+  const selectEstado = document.getElementById("manual-estado");
   const inputObservaciones = document.getElementById("manual-observaciones");
   const btnLimpiar = document.getElementById("btn-limpiar-manual");
   const btnExportarExcel = document.getElementById("btn-exportar-excel-manual");
@@ -65,6 +68,7 @@ export async function setupManualModule() {
   const filtroLider = document.getElementById("filtro-manual-lider");
   const filtroDestino = document.getElementById("filtro-manual-destino");
   const filtroArchivo = document.getElementById("filtro-manual-archivo");
+  const filtroEstado = document.getElementById("filtro-manual-estado");
   const filtroTexto = document.getElementById("filtro-manual-texto");
   const statBoxSinArchivo = document.getElementById("box-stat-sin-archivo");
 
@@ -300,6 +304,7 @@ export async function setupManualModule() {
     const importe = parseFloat(inputImporte.value);
     const destino = selectDestino ? selectDestino.value : "Empresa";
     const lider = (selectLider ? selectLider.value : "ESTEVEZ PAOLA") || "ESTEVEZ PAOLA";
+    const estado = (selectEstado ? selectEstado.value : "activo") || "activo";
     const observaciones = (inputObservaciones?.value || "").trim();
 
     if (!campana || !nombre || isNaN(importe) || importe <= 0 || !destino) {
@@ -315,7 +320,8 @@ export async function setupManualModule() {
         importe,
         destino,
         lider,
-        observaciones
+        observaciones,
+        estado
       });
 
       if (res && res.ok && res.registro) {
@@ -361,6 +367,7 @@ export async function setupManualModule() {
       inputNombre.value = "";
       inputImporte.value = "";
       if (inputObservaciones) inputObservaciones.value = "";
+      if (selectEstado) selectEstado.value = "activo";
       inputFecha.value = hoyIso;
       if (selectLider) {
         const def = manualState.lideres.find((l) => l.nombre === "ESTEVEZ PAOLA") || manualState.lideres[0];
@@ -452,6 +459,13 @@ export async function setupManualModule() {
     });
   }
 
+  if (filtroEstado) {
+    filtroEstado.addEventListener("change", (e) => {
+      manualState.filtros.estado = e.target.value;
+      renderTablaManual();
+    });
+  }
+
   if (statBoxSinArchivo) {
     statBoxSinArchivo.addEventListener("click", () => {
       if (manualState.filtros.archivo === "sin_archivo") {
@@ -498,6 +512,7 @@ export async function setupManualModule() {
       const lider = (filtroLider ? filtroLider.value : manualState.filtros.lider) || "todos";
       const destino = (filtroDestino ? filtroDestino.value : manualState.filtros.destino) || "todos";
       const archivo = (filtroArchivo ? filtroArchivo.value : manualState.filtros.archivo) || "todos";
+      const estado = (filtroEstado ? filtroEstado.value : manualState.filtros.estado) || "todos";
       const q = (filtroTexto ? filtroTexto.value : manualState.filtros.texto) || "";
       const orden = manualState.orden.campo || "campana";
       const asc = manualState.orden.asc !== false;
@@ -507,6 +522,7 @@ export async function setupManualModule() {
         lider,
         destino,
         archivo,
+        estado,
         q,
         orden,
         asc: asc ? "true" : "false"
@@ -694,8 +710,12 @@ function renderTablaManual() {
     if (f.destino !== "todos" && r.destino !== f.destino) return false;
     if (f.archivo === "sin_archivo" && r.tieneArchivo) return false;
     if (f.archivo === "con_archivo" && !r.tieneArchivo) return false;
+    if (f.estado !== "todos") {
+      const rEstado = String(r.estado || "activo").toLowerCase();
+      if (rEstado !== f.estado) return false;
+    }
     if (f.texto) {
-      const txt = `${r.nombre} ${r.campana} ${r.lider} ${r.importe} ${r.observaciones || ''}`.toLowerCase();
+      const txt = `${r.nombre} ${r.campana} ${r.lider} ${r.importe} ${r.observaciones || ''} ${r.estado || ''}`.toLowerCase();
       if (!txt.includes(f.texto)) return false;
     }
     return true;
@@ -712,14 +732,21 @@ function renderTablaManual() {
     if (campo === "importe") {
       return (Number(valA) - Number(valB)) * factor;
     }
+    if (campo === "estado") {
+      const estA = String(a.estado || "activo").toLowerCase();
+      const estB = String(b.estado || "activo").toLowerCase();
+      return estA.localeCompare(estB) * factor;
+    }
     if (typeof valA === "string") {
       return valA.localeCompare(valB, "es", { sensitivity: "base" }) * factor;
     }
     return (valA > valB ? 1 : -1) * factor;
   });
 
-  // Métricas
-  const totalImporte = filtrados.reduce((acc, r) => acc + (Number(r.importe) || 0), 0);
+  // Métricas: si se filtra solo inactivos, muestra la suma de inactivos; si es todos o activos, suma solo activos
+  const activosFiltrados = filtrados.filter((r) => String(r.estado || "activo").toLowerCase() === "activo");
+  const baseParaMonto = f.estado === "inactivo" ? filtrados : activosFiltrados;
+  const totalImporte = baseParaMonto.reduce((acc, r) => acc + (Number(r.importe) || 0), 0);
   if (statTotal) statTotal.textContent = filtrados.length;
   if (statMonto) statMonto.textContent = formatearMoneda(totalImporte);
 
@@ -730,7 +757,7 @@ function renderTablaManual() {
   if (filtrados.length === 0) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="8" class="text-center" style="padding: 2.5rem 1rem; color: var(--gris-medio);">
+        <td colspan="9" class="text-center" style="padding: 2.5rem 1rem; color: var(--gris-medio);">
           <div style="font-size: 1.8rem; margin-bottom: 0.5rem;">📋</div>
           <p style="font-weight: 500;">No hay comprobantes que coincidan con los filtros aplicados.</p>
         </td>
@@ -745,7 +772,12 @@ function renderTablaManual() {
     const badgeIcon = esEmpresa ? "🏢" : "👤";
 
     const tieneArchivo = Boolean(r.tieneArchivo);
-    const rowClass = tieneArchivo ? "" : "row--sin-archivo";
+    const esInactivo = String(r.estado || "activo").toLowerCase() === "inactivo";
+    const badgeEstadoClass = esInactivo ? "badge-estado--inactivo" : "badge-estado--activo";
+    const badgeEstadoTexto = esInactivo ? "Inactivo" : "Activo";
+
+    let rowClass = tieneArchivo ? "" : "row--sin-archivo";
+    if (esInactivo) rowClass += (rowClass ? " " : "") + "row--inactivo";
 
     const nombreHtml = `
       <div class="nombre-cliente-wrapper">
@@ -771,35 +803,69 @@ function renderTablaManual() {
         <td class="text-right" style="font-weight: 700; color: var(--azul-kaizuna); font-size: 0.98rem;">
           ${formatearMoneda(r.importe)}
         </td>
+        <td class="text-center">
+          <span class="badge-estado ${badgeEstadoClass}">
+            ${badgeEstadoTexto}
+          </span>
+        </td>
         <td>
           <span class="obs-cell" title="${escaparHtml(r.observaciones || '')}">
             ${r.observaciones ? escaparHtml(r.observaciones) : '<span style="color: #CBD5E1;">—</span>'}
           </span>
         </td>
         <td class="text-center">
-          <button type="button" class="btn-del-action" title="Eliminar registro" onclick="window.eliminarRegistroManual('${r.id}', '${escaparHtml(r.nombre)}', ${r.importe})">
-            🗑️
-          </button>
+          ${esInactivo
+            ? `<button type="button" class="btn-restore-action" title="Reactivar comprobante" onclick="window.cambiarEstadoRegistroManual('${r.id}', 'activo', '${escaparHtml(r.nombre)}')">
+                ↺
+               </button>`
+            : `<button type="button" class="btn-del-action" title="Marcar como Inactivo (nunca se borra)" onclick="window.eliminarRegistroManual('${r.id}', '${escaparHtml(r.nombre)}', ${r.importe})">
+                🗑️
+               </button>`
+          }
         </td>
       </tr>
     `;
   }).join("");
 }
 
-// Acción de eliminar registro
+// Acción de marcar como inactivo (borrado lógico: NUNCA se borra el registro)
 window.eliminarRegistroManual = async function (id, nombre, importe) {
-  const confirmMsg = `¿Deseas eliminar el registro de ${nombre} por ${formatearMoneda(importe)}?`;
+  const confirmMsg = `¿Deseas marcar como Inactivo el comprobante de ${nombre} por ${formatearMoneda(importe)}?\n(El registro se conservará siempre en la base de datos)`;
   if (!confirm(confirmMsg)) return;
 
   try {
     const res = await deleteRegistroManual(id);
     if (res && res.ok) {
-      manualState.registros = manualState.registros.filter((r) => r.id !== id);
+      const reg = manualState.registros.find((r) => String(r.id) === String(id));
+      if (reg) {
+        reg.estado = "inactivo";
+      }
       actualizarFiltrosSelectores();
       renderTablaManual();
     }
   } catch (err) {
-    console.error("Error eliminando registro:", err);
-    alert("No se pudo eliminar el registro en el servidor.");
+    console.error("Error marcando como inactivo:", err);
+    alert("No se pudo actualizar el estado del comprobante en el servidor.");
+  }
+};
+
+// Acción de reactivar comprobante
+window.cambiarEstadoRegistroManual = async function (id, nuevoEstado, nombre) {
+  const confirmMsg = `¿Deseas reactivar el comprobante de ${nombre}?`;
+  if (!confirm(confirmMsg)) return;
+
+  try {
+    const res = await cambiarEstadoRegistroManual(id, nuevoEstado);
+    if (res && res.ok) {
+      const reg = manualState.registros.find((r) => String(r.id) === String(id));
+      if (reg) {
+        reg.estado = nuevoEstado;
+      }
+      actualizarFiltrosSelectores();
+      renderTablaManual();
+    }
+  } catch (err) {
+    console.error("Error cambiando estado:", err);
+    alert("No se pudo actualizar el estado en el servidor.");
   }
 };

@@ -195,7 +195,7 @@
             </div>
 
             <!-- 6. Líder (Desplegable) -->
-            <div class="form-group form-group--span-2">
+            <div class="form-group">
               <label for="manual-lider" class="form-label">
                 Líder <span class="required">*</span>
               </label>
@@ -212,7 +212,18 @@
               </select>
             </div>
 
-            <!-- 7. Observaciones (Ocupa todo el ancho) -->
+            <!-- 7. Estado (Desplegable: Activo / Inactivo) -->
+            <div class="form-group">
+              <label for="manual-estado" class="form-label">
+                Estado <span class="required">*</span>
+              </label>
+              <select id="manual-estado" class="form-control form-select" required>
+                <option value="activo" selected>Activo</option>
+                <option value="inactivo">Inactivo</option>
+              </select>
+            </div>
+
+            <!-- 8. Observaciones (Ocupa todo el ancho) -->
             <div class="form-group form-group--full">
               <label for="manual-observaciones" class="form-label">
                 Observaciones <span class="hint-inline">(opcional)</span>
@@ -328,6 +339,16 @@
                 </select>
               </div>
 
+              <!-- Filtro por Estado -->
+              <div class="filter-col">
+                <label for="filtro-manual-estado" class="filter-label">Estado:</label>
+                <select id="filtro-manual-estado" class="form-control form-control--sm">
+                  <option value="todos">Todos los Estados</option>
+                  <option value="activo">Solo Activos</option>
+                  <option value="inactivo">Solo Inactivos</option>
+                </select>
+              </div>
+
               <!-- Búsqueda rápida -->
               <div class="filter-col filter-col--search">
                 <label for="filtro-manual-texto" class="filter-label">Buscar:</label>
@@ -352,6 +373,7 @@
                   <th class="th-clickable" data-sort="nombre">Nombre (Cliente) <span class="sort-indicator">⇅</span></th>
                   <th class="th-clickable" data-sort="destino">Destino <span class="sort-indicator">⇅</span></th>
                   <th class="th-clickable text-right" data-sort="importe">Importe <span class="sort-indicator">⇅</span></th>
+                  <th class="th-clickable text-center" data-sort="estado">Estado <span class="sort-indicator">⇅</span></th>
                   <th>Observaciones</th>
                   <th class="text-center" style="width: 70px;">Acción</th>
                 </tr>
@@ -877,6 +899,6 @@
     </div>
   </div>
 
-  <script type="module" src="app.js?v=20261130_07"></script>
+  <script type="module" src="app.js?v=20261130_08"></script>
 </body>
 </html>

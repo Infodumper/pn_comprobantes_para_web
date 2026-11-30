@@ -150,8 +150,17 @@ export async function postRegistroManual(payload) {
 }
 
 export async function deleteRegistroManual(id) {
-  const res = await fetch(`${getApiBaseUrl()}/api/registros-manuales?id=${encodeURIComponent(id)}`, {
+  const res = await fetch(`${getApiBaseUrl()}/api/registros-manuales?id=${encodeURIComponent(id)}&estado=inactivo`, {
     method: "DELETE"
+  });
+  return res.json();
+}
+
+export async function cambiarEstadoRegistroManual(id, estado) {
+  const res = await fetch(`${getApiBaseUrl()}/api/cambiar-estado-manual`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id, estado })
   });
   return res.json();
 }

@@ -1187,6 +1187,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             m.destino, 
             m.lider, 
             m.observaciones, 
+            COALESCE(m.estado, 'activo') as estado,
             m.created_at as "createdAt",
             (c.id_compr_carpeta IS NOT NULL) as "tieneArchivo",
             c.archivo as "archivoCoincidente"
@@ -1225,7 +1226,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
   // POST /api/registros-manuales (guardar registro manual y verificar archivo en comprobantes_carpeta)
   if (apiPath === '/api/registros-manuales' && req.method === 'POST') {
     const body = await getJsonBody(req);
-    const { campana, fecha, nombre, importe, destino, lider, observaciones } = body;
+    const { campana, fecha, nombre, importe, destino, lider, observaciones, estado } = body;
     if (!campana || !nombre || importe === undefined || !destino) {
       sendJson(400, { ok: false, error: 'Faltan campos obligatorios (campana, nombre, importe, destino).' });
       return true;
@@ -1238,6 +1239,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     const destinoNorm = String(destino).trim();
     const liderNorm = String(lider || 'ESTEVEZ PAOLA').toUpperCase().trim();
     const observacionesNorm = String(observaciones || '').trim();
+    const estadoNorm = String(estado || 'activo').toLowerCase().trim() === 'inactivo' ? 'inactivo' : 'activo';
 
     if (db) {
       try {
@@ -1272,10 +1274,10 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         }
 
         const resDb = await db.query(
-          `INSERT INTO comprobantes_manuales (id_compr_carpeta, campana, fecha, hora, nombre, importe, destino, lider, observaciones)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-           RETURNING id_compr_manual as id, id_compr_manual, id_compr_carpeta, campana, to_char(fecha, 'YYYY-MM-DD') as fecha, hora, nombre, importe::float, destino, lider, observaciones, created_at as "createdAt"`,
-          [idCarpetaMatch, campanaNorm, fechaNorm, horaNorm, nombreNorm, importeNorm, destinoNorm, liderNorm, observacionesNorm]
+          `INSERT INTO comprobantes_manuales (id_compr_carpeta, campana, fecha, hora, nombre, importe, destino, lider, observaciones, estado)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           RETURNING id_compr_manual as id, id_compr_manual, id_compr_carpeta, campana, to_char(fecha, 'YYYY-MM-DD') as fecha, hora, nombre, importe::float, destino, lider, observaciones, estado, created_at as "createdAt"`,
+          [idCarpetaMatch, campanaNorm, fechaNorm, horaNorm, nombreNorm, importeNorm, destinoNorm, liderNorm, observacionesNorm, estadoNorm]
         );
 
         // Auto-crear cliente en la tabla clientes si no existía
@@ -1310,6 +1312,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       lider: liderNorm,
       usuario_registro: usuarioNorm,
       observaciones: observacionesNorm,
+      estado: estadoNorm,
       createdAt: new Date().toISOString()
     };
     registros.unshift(nuevoRegistro);
@@ -1377,28 +1380,63 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     return true;
   }
 
-  // DELETE /api/registros-manuales (eliminar registro manual)
-  if (apiPath === '/api/registros-manuales' && (req.method === 'DELETE' || req.method === 'POST')) {
-    if (parsedUrl.searchParams.has('id') || (req.method === 'DELETE')) {
-      const id = parsedUrl.searchParams.get('id') || (await getJsonBody(req)).id;
-      if (id) {
-        if (db) {
-          try {
-            const resDb = await db.query('DELETE FROM comprobantes_manuales WHERE id_compr_manual = $1', [parseInt(id, 10) || 0]);
-            sendJson(200, { ok: true, eliminados: resDb.rowCount });
-            return true;
-          } catch (err) {
-            console.error('Error eliminando de PostgreSQL:', err.message);
-          }
+  // DELETE / POST /api/registros-manuales (marcar como inactivo - borrado lógico, nunca se borra de la BD)
+  if (apiPath === '/api/registros-manuales' && req.method === 'DELETE') {
+    const id = parsedUrl.searchParams.get('id');
+    const nuevoEstado = String(parsedUrl.searchParams.get('estado') || 'inactivo').toLowerCase();
+    if (id) {
+      if (db) {
+        try {
+          const resDb = await db.query(
+            'UPDATE comprobantes_manuales SET estado = $1 WHERE id_compr_manual = $2 RETURNING id_compr_manual, estado',
+            [nuevoEstado, parseInt(id, 10) || 0]
+          );
+          sendJson(200, { ok: true, actualizados: resDb.rowCount, estado: nuevoEstado });
+          return true;
+        } catch (err) {
+          console.error('Error actualizando estado en PostgreSQL:', err.message);
         }
-        let registros = getJsonFile(REGISTROS_MANUALES_FILE, []);
-        const prevCount = registros.length;
-        registros = registros.filter(r => String(r.id) !== String(id));
+      }
+      let registros = getJsonFile(REGISTROS_MANUALES_FILE, []);
+      const reg = registros.find(r => String(r.id) === String(id));
+      if (reg) {
+        reg.estado = nuevoEstado;
         saveJsonFile(REGISTROS_MANUALES_FILE, registros);
-        sendJson(200, { ok: true, eliminados: prevCount - registros.length });
+      }
+      sendJson(200, { ok: true, actualizados: reg ? 1 : 0, estado: nuevoEstado });
+      return true;
+    }
+  }
+
+  // POST /api/cambiar-estado-manual (activar / desactivar comprobante)
+  if (apiPath === '/api/cambiar-estado-manual' && req.method === 'POST') {
+    const body = await getJsonBody(req);
+    const id = body.id;
+    const nuevoEstado = String(body.estado || 'activo').toLowerCase().trim() === 'inactivo' ? 'inactivo' : 'activo';
+    if (!id) {
+      sendJson(400, { ok: false, error: 'Falta ID del comprobante' });
+      return true;
+    }
+    if (db) {
+      try {
+        const resDb = await db.query(
+          'UPDATE comprobantes_manuales SET estado = $1 WHERE id_compr_manual = $2 RETURNING id_compr_manual, estado',
+          [nuevoEstado, parseInt(id, 10) || 0]
+        );
+        sendJson(200, { ok: true, actualizados: resDb.rowCount, estado: nuevoEstado });
         return true;
+      } catch (err) {
+        console.error('Error actualizando estado en PostgreSQL:', err.message);
       }
     }
+    let registros = getJsonFile(REGISTROS_MANUALES_FILE, []);
+    const reg = registros.find(r => String(r.id) === String(id));
+    if (reg) {
+      reg.estado = nuevoEstado;
+      saveJsonFile(REGISTROS_MANUALES_FILE, registros);
+    }
+    sendJson(200, { ok: true, actualizados: reg ? 1 : 0, estado: nuevoEstado });
+    return true;
   }
 
   // GET /api/exportar-excel-manual (generar y descargar Excel de registros manuales con filtros activos)
@@ -1408,6 +1446,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     const liderFiltro = (parsedUrl.searchParams.get('lider') || 'todos').trim();
     const destinoFiltro = (parsedUrl.searchParams.get('destino') || 'todos').trim();
     const archivoFiltro = (parsedUrl.searchParams.get('archivo') || 'todos').trim();
+    const estadoFiltro = (parsedUrl.searchParams.get('estado') || 'todos').trim().toLowerCase();
     const textoFiltro = (parsedUrl.searchParams.get('q') || '').toLowerCase().trim();
     const ordenCampo = (parsedUrl.searchParams.get('orden') || 'campana').trim().toLowerCase();
     const ordenAsc = parsedUrl.searchParams.get('asc') !== 'false';
@@ -1426,6 +1465,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             m.destino, 
             m.lider, 
             m.observaciones, 
+            COALESCE(m.estado, 'activo') as estado,
             to_char(m.created_at, 'DD/MM/YYYY HH24:MI') as "creadoEl",
             (c.id_compr_carpeta IS NOT NULL) as "tieneArchivo",
             c.archivo as "archivoCoincidente"
@@ -1467,10 +1507,11 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       }
       if (liderFiltro !== 'todos' && String(r.lider || '').trim().toUpperCase() !== liderFiltro.toUpperCase()) return false;
       if (destinoFiltro !== 'todos' && String(r.destino || '').trim().toLowerCase() !== destinoFiltro.toLowerCase()) return false;
+      if (estadoFiltro !== 'todos' && String(r.estado || 'activo').toLowerCase() !== estadoFiltro) return false;
       if (archivoFiltro === 'sin_archivo' && r.tieneArchivo) return false;
       if (archivoFiltro === 'con_archivo' && !r.tieneArchivo) return false;
       if (textoFiltro) {
-        const txt = `${r.nombre || ''} ${r.campana || ''} ${r.lider || ''} ${r.importe || ''} ${r.observaciones || ''}`.toLowerCase();
+        const txt = `${r.nombre || ''} ${r.campana || ''} ${r.lider || ''} ${r.importe || ''} ${r.observaciones || ''} ${r.estado || ''}`.toLowerCase();
         if (!txt.includes(textoFiltro)) return false;
       }
       return true;
@@ -1492,7 +1533,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
 
     const XLSX = require('xlsx');
     const filas = [
-      ['FECHA', 'HORA', 'CAMPAÑA', 'LÍDER', 'CLIENTE (NOMBRE)', 'ESTADO ARCHIVO', 'DESTINO', 'IMPORTE ($)', 'OBSERVACIONES', 'REGISTRADO POR']
+      ['FECHA', 'HORA', 'CAMPAÑA', 'LÍDER', 'CLIENTE (NOMBRE)', 'ESTADO', 'ESTADO ARCHIVO', 'DESTINO', 'IMPORTE ($)', 'OBSERVACIONES', 'REGISTRADO POR']
     ];
 
     for (const r of filtrados) {
@@ -1502,6 +1543,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         r.campana || '',
         r.lider || '',
         r.nombre || '',
+        String(r.estado || 'activo').toLowerCase() === 'inactivo' ? 'Inactivo' : 'Activo',
         r.tieneArchivo ? 'Con Archivo' : 'Sin Archivo',
         r.destino || '',
         Number(r.importe) || 0,
@@ -1517,6 +1559,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       { wch: 12 }, // Campaña
       { wch: 22 }, // Líder
       { wch: 34 }, // Cliente
+      { wch: 12 }, // Estado
       { wch: 16 }, // Estado Archivo
       { wch: 14 }, // Destino
       { wch: 16 }, // Importe
@@ -1532,6 +1575,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     if (campanaFiltro !== 'todas') sufijo += `_${campanaFiltro}`;
     if (liderFiltro !== 'todos') sufijo += `_${liderFiltro.replace(/\s+/g, '_')}`;
     if (destinoFiltro !== 'todos') sufijo += `_${destinoFiltro}`;
+    if (estadoFiltro !== 'todos') sufijo += `_${estadoFiltro}`;
     if (archivoFiltro !== 'todos') sufijo += `_${archivoFiltro}`;
     const nombreArchivo = `comprobantes_registrados${sufijo || ''}.xlsx`;
 
