@@ -1,256 +1,288 @@
 # Manual Técnico de Arquitectura y Mantenimiento
-## Sistema de Comprobantes Web · Perla Negra SRL
+## Sistema de Comprobantes Web v2 · Costa Atlántica / Perla Negra SRL
 
-Este documento detalla la arquitectura técnica, flujo de datos, algoritmos de reconocimiento y procedimientos de mantenimiento del **Sistema de Comprobantes Web**.
+Este documento detalla la arquitectura técnica, el modelo relacional en PostgreSQL, el flujo de extracción OCR/PDF, los endpoints REST y los procedimientos de mantenimiento de **Comprobantes Web v2** (`c:\TGPN\comprobantes_v2`).
 
 ---
 
 ## 1. Arquitectura General del Sistema
 
-El sistema implementa una arquitectura desacoplada y liviana diseñada para ejecutarse de manera desatendida en un entorno de trabajo local sobre **Windows 11**:
+**Comprobantes v2** corre de forma independiente y en paralelo con la versión de producción (`comprobantes_para_web`), sin interferencia de puertos ni de datos:
 
 ```
-[ Navegador Web ] (Frontend HTML5 / CSS3 / Vanilla JS)
+[ Navegador Web (Local o Red LAN 192.168.0.9) ]
         │
-        │ HTTP (Puerto 80: http://localhost)
+        ├── Estáticos vía Apache (Puerto 80: /comprobantes_v2/, con .htaccess no-cache)
+        │   o directo vía Node.js (Puerto 8086: http://localhost:8086/)
         ▼
-[ C:\TGPN\server.js ] (Servidor HTTP Central Node.js v24)
+[ comprobantes_v2\server.js ] (HTTP Node.js · Puerto 8086 · Hot-reload de api.js y parsers.js)
         │
-        ├── Enrutamiento Estático: Sirve todos los proyectos de C:\TGPN (SIGO, Comprobantes, etc.)
-        │
-        └── Delegación de API (/api/*): ──► [ comprobantes_para_web\api.js ]
-                                                    │
-                                                    ├── Lector PDF: pdf-parse (Node.js)
-                                                    │
-                                                    ├── Lector OCR Imágenes: extract_ocr.ps1
-                                                    │     (WinRT: Windows.Media.Ocr.OcrEngine)
-                                                    │
-                                                    ├── Google Drive: C:\PerlaNegra\02 PAGOS
-                                                    │
-                                                    └── Base Remota: Google Apps Script Webhook
+        └── Delegación de API (/api/*) ──► [ comprobantes_v2\api.js ]
+                                                   │
+                                                   ├── Base de Datos: PostgreSQL (comprobantes_db)
+                                                   │     • comprobantes_manuales
+                                                   │     • comprobantes_carpeta (eje)
+                                                   │     • comprobantes_ocr (1:1 con carpeta)
+                                                   │     • comprobantes_portal
+                                                   │     • clientes / lideres / destinos / usuarios
+                                                   │
+                                                   ├── Parsers de negocio: parsers.js
+                                                   ├── Lector PDF: pdf-parse (Node.js)
+                                                   ├── Lector OCR Imágenes: extract_ocr.ps1 (WinRT)
+                                                   ├── Exportador Excel nativo: xlsx (.xlsx)
+                                                   ├── Google Drive local: DRIVE_BASE_PATH (.env)
+                                                   └── Portal Remoto: Google Apps Script Webhook
 ```
 
-### 1.1 Características de la Arquitectura
-* **Servidor Central Unificado en Puerto 80**: Escucha en `0.0.0.0:80` atendiendo simultáneamente `comprobantes_para_web`, `SIGO` y cualquier otro directorio dentro de `C:\TGPN`.
-* **Cero dependencias pesadas de OCR**: Utiliza la API nativa de Windows 11 Runtime (`Windows.Media.Ocr`) en español (`es-ES`/`es-MX`), procesando imágenes a más de 20 archivos por segundo sin requerir Tesseract ni Python.
-* **Persistencia ligera en JSON**: El registro de archivos enviados y la caché de OCR se guardan en archivos JSON locales sin necesidad de un motor SQL complejo.
+### 1.1 Convivencia de Servidores en Windows 11
+* **Puerto `80`**: Apache (`C:\xampp\apache`, DocumentRoot `C:\TGPN`). Sirve estáticos en la LAN (`http://192.168.0.9/comprobantes_v2/`). Incluye [.htaccess](file:///c:/TGPN/comprobantes_v2/.htaccess) con `Cache-Control: no-cache, no-store, must-revalidate` para `.html`, `.js` y `.css`.
+* **Puerto `8085`**: `C:\TGPN\comprobantes_para_web\server.js` (producción v1, sin PostgreSQL).
+* **Puerto `8086`**: `C:\TGPN\comprobantes_v2\server.js` (v2 con PostgreSQL y exportación `.xlsx`).
+* **Puerto `8000`**: `C:\TGPN\minipedido` (Uvicorn/FastAPI).
 
 ---
 
 ## 2. Componentes y Archivos del Proyecto
 
-Ruta base del proyecto: `c:\TGPN\comprobantes_para_web\`
+Ruta base del proyecto: `c:\TGPN\comprobantes_v2\`
 
-| Archivo / Carpeta | Tipo | Rol y Responsabilidad |
+| Archivo / Carpeta | Capa | Rol y Responsabilidad |
 | :--- | :--- | :--- |
-| `index.html` | Frontend | Estructura semántica, accesibilidad y contenedores de vistas (Consulta y Carga). |
-| `styles.css` | Frontend | Tokens de diseño Kaizuna (`#145890`, `#5A8259`, `#FAF9F6`), insignias de estado, miniaturas y clases de alerta de importe. |
-| `app.js` | Frontend | Lógica de cliente: tabs, filtros, cotejo de importes, renderizado dinámico, subida masiva y progreso. |
-| `api.js` | Backend | Controlador de endpoints REST, parsing de nombres, caché y coordinación de lectores. |
-| `extract_ocr.ps1` | Backend (PowerShell) | Script de OCR nativo por lotes que procesa imágenes `.jpeg`, `.jpg`, `.png` mediante WinRT. |
-| `config.json` | Configuración | Almacena rutas base configurables (`driveBasePath`). |
-| `registro_subidos.json` | Persistencia | Historial estructurado por campaña de los archivos ya enviados exitosamente. |
-| `destinatarios_cache.json` | Persistencia | Caché de metadatos leídos (origen, destino, importe leído) para evitar reescanear archivos ya procesados. |
-| `assets/logopn.png` | Recursos | Isologotipo institucional de Perla Negra SRL. |
+| `index.html` | Frontend | SPA con 3 vistas (Registrar, Consultar, Cargar), tarjetas colapsables, modales y cache-busting `?v=YYYYMMDD_XX`. |
+| `styles.css` | Frontend | Estilos institucionales (`#0B2545`, `#2E7D32`, `#D97706`, `#DC2626`), estados `Activo`/`Inactivo`, fila `Sin Archivo` (`#FFF1F2`). |
+| `app.js` | Frontend | Orquestación SPA, vistas Consulta y Carga Automática, lotes de 10, triple cotejo y descarga `.xlsx`. |
+| `js/state.js` | Frontend | Estado global compartido y utilidades de formato/sanitización. |
+| `js/api-client.js` | Frontend | Cliente HTTP; `getApiBaseUrl()` resuelve automáticamente el puerto **`8086`** tanto desde Apache (`:80`) como en acceso directo (`:8086`). |
+| `js/manual-module.js` | Frontend | Módulo de Carga Manual: autocompletado de clientes, filtros (`archivo`, `estado`, etc.), borrado lógico (`inactivo`/reactivar) y exportación `.xlsx`. |
+| `server.js` | Backend | Servidor HTTP nativo en puerto **`8086`**, recarga en caliente de `api.js` y `parsers.js`, cabeceras `Cache-Control: no-cache`. |
+| `api.js` | Backend | Controlador REST completo (`/api/*`), CORS (`GET, POST, DELETE, OPTIONS`), cruces SQL y generación de `.xlsx`. |
+| `db.js` | Backend | Pool de conexión a PostgreSQL (`comprobantes_db`, puerto `5432`). |
+| `parsers.js` | Backend | Reglas puras de parseo de nombres de archivo, fechas, importes, bancos emisores, destinatarios, emisor y códigos de referencia. |
+| `llenar_comprobantes_carpeta.js` | Backend / CLI | Escanea una campaña en Drive y sincroniza por separado `comprobantes_carpeta` + `comprobantes_ocr` (y migración de `registro_subidos.json` → `comprobantes_portal`). |
+| `extract_ocr.ps1` | Backend (PS) | Motor OCR WinRT (`Windows.Media.Ocr`) por lotes para imágenes `.jpg`, `.jpeg`, `.png`. |
+| `.htaccess` | Apache | Desactiva caché del navegador en `.html`, `.js`, `.mjs`, `.css` al servir desde Apache. |
+| `iniciar_servidor.bat` | Operación | Arranque manual local del servidor v2 en puerto `8086`. |
+| `tests/parsers.test.js` | QA | Suite de pruebas unitarias de `parsers.js`. |
+| `config.json` / `.env` | Config | Ruta de Drive (`DRIVE_BASE_PATH`), credenciales DB y usuario predeterminado. |
+| `ocr_full_cache.json` / `destinatarios_cache.json` / `registro_subidos.json` | Caché local | Cachés JSON atómicos de respaldo y aceleración de escaneo. |
 
 ---
 
 ## 3. Inicio Automático en Windows 11
 
-El servidor se inicializa de forma transparente al iniciar sesión en Windows:
+El arranque automático ejecuta `C:\Users\Administrador\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\servidor_tgpn_startup.vbs`, que invoca a `C:\TGPN\iniciar_servidor_tgpn.vbs`:
 
-* **Ruta de inicio**: `C:\Users\Administrador\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\servidor_tgpn_startup.vbs`
-* **Contenido**:
-  ```vbscript
-  Set WshShell = CreateObject("WScript.Shell")
-  WshShell.CurrentDirectory = "C:\TGPN"
-  WshShell.Run "node server.js", 0, False
-  ```
-* **Acceso Directo**: Ubicado en `C:\Users\Administrador\Desktop\Comprobantes Web.url` apuntando a `http://localhost/comprobantes_para_web/`.
+```vbscript
+Set WshShell = CreateObject("WScript.Shell")
+
+WshShell.CurrentDirectory = "C:\TGPN\minipedido"
+WshShell.Run "python -m uvicorn main:app --host 127.0.0.1 --port 8000", 0, False
+
+WshShell.CurrentDirectory = "C:\TGPN\comprobantes_para_web"
+WshShell.Run "node server.js", 0, False
+
+WshShell.CurrentDirectory = "C:\TGPN\comprobantes_v2"
+WshShell.Run "node server.js", 0, False
+```
 
 ---
 
 ## 4. Motor de Reconocimiento y Extracción de Datos
 
-### 4.1 Extracción de Texto en PDFs
-Para archivos `.pdf`, se utiliza la biblioteca `pdf-parse` (v2) directamente en el proceso de Node.js:
-* Lee los flujos de texto del documento en memoria (5 a 10 ms por archivo).
-* Si el PDF fue generado digitalmente por homebanking (Credicoop, Banco Nación, Personal Pay, Santander), el texto se recupera intacto.
+### 4.1 Extracción de Texto en PDFs (`pdf-parse`)
+Para archivos `.pdf`, Node.js extrae el flujo de texto directamente en memoria (5–10 ms por archivo).
 
-### 4.2 Extracción OCR en Imágenes
-Para archivos de imagen (`.jpg`, `.jpeg`, `.png`), `api.js` invoca `extract_ocr.ps1` mediante `child_process.execFileSync`:
-* Utiliza `Windows.Graphics.Imaging.BitmapDecoder` para abrir el stream de la imagen.
-* Ejecuta `Windows.Media.Ocr.OcrEngine::TryCreateFromUserProfileLanguages()`.
-* Extrae el texto completo en segundos de forma 100% offline.
-* **Tolerancia a fallos**: Captura excepciones de I/O (`0x88982F60` o archivos no hidratados de Drive) asignando el estado `"Pendiente de sincronizar"`.
+### 4.2 Extracción OCR en Imágenes (`extract_ocr.ps1`)
+Para `.jpg`, `.jpeg`, `.png`, se invoca PowerShell con WinRT (`Windows.Graphics.Imaging.BitmapDecoder` + `Windows.Media.Ocr.OcrEngine::TryCreateFromUserProfileLanguages()`), 100% offline. Captura excepciones de archivos no hidratados de Google Drive sin interrumpir el lote.
 
 ---
 
-## 5. Algoritmos de Detección
+## 5. Algoritmos de Detección (`parsers.js`)
 
-### 5.1 Detección del Banco Emisor (`DESDE:`)
-Para evitar el falso positivo donde **Santander** se marcaba erróneamente en todos los comprobantes (dado que la cuenta recaudadora de Perla Negra es del Santander: `CBU 0720164220000001125540`), el algoritmo evalúa en el siguiente orden:
+### 5.1 Detección del Banco Emisor (`detectBancoOrigenFromText`)
+Evita el falso positivo de **Santander** (banco recaudador de Perla Negra: `CBU 0720164220000001125540`) evaluando en orden:
+1. Firmas explícitas de entidades (**Credicoop**, **Mercado Pago**, **Naranja X**, **Cuenta DNI**, **Personal Pay**, **Banco Nación**, **Galicia**, **BBVA**, **Brubank**, **Ualá**, **Macro**, **Patagonia**, **Ciudad**, **Comafi**, **Supervielle**).
+2. Prefijos de CBU/CVU (`00000031` MP, `453` Naranja X, `00000062` Personal Pay, `00000079` Ualá).
+3. **Santander** únicamente cuando presenta marcas de débito propio (`Online Banking Personas`, `Cuenta débito`, `Importe debitado`) o fuera de bloques de `Beneficiario` / `Destino`.
 
-1. **Entidades con firmas de emisión inequívocas**:
-   * **Banco Credicoop**: `/\b(?:credicoop|banco\s*credicoop)\b/i`
-   * **Mercado Pago**: `/\b(?:mercado\s*pago|mercadopago)\b/i` o CVU iniciado en `00000031`
-   * **Naranja X**: `/\b(?:naranja\s*x|naranjax|naranja\s*digital)\b/i` o CBU iniciado en `453`
-   * **Cuenta DNI**: `/\b(?:cuenta\s*dni|banco\s*provincia|bapro)\b/i` o `código de referencia \d{8}`
-   * **Personal Pay**: `/\b(?:personal\s*pay|personalpay)\b/i` o CVU iniciado en `00000062`
-   * **Banco Nación**: `/\b(?:banco\s*(?:de\s+la\s+)?naci[oó]n|bna\+?)\b/i`
-   * **Galicia**, **BBVA**, **Brubank**, **Ualá**, **Macro**, **Patagonia**, etc.
-2. **Filtro estricto para Santander**:
-   * Solo se reconoce como origen si contiene marcas de débito propio (`Online Banking Personas`, `Cuenta débito`, `Importe debitado`).
-   * Se descartan las menciones de Santander si se encuentran dentro de las secciones de `Beneficiario`, `Para`, `Destino` o `Banco del Beneficiario`.
+### 5.2 Detección de Destino (`parseDestinatarioFromText`)
+Cualquier mención a `Perla Negra`, CUIT `30-70865775-8` o CBU `0720164220000001125540` se unifica automáticamente como **`Empresa`**. Si fue a un tercero, se conserva el nombre detectado.
 
-### 5.2 Detección de Cuenta Destino (`PARA:`) y Unificación como `Empresa`
-Busca campos donde se acredite la transferencia:
-* Patrones: `beneficiari[oa]`, `cuenta destino`, `para:`, `destinatari[oa]`, `transferencia enviada a`.
-* Se limpian prefijos parásitos (ej: `Apellido y Nombre`, `Titular`).
-* **Regla de Unificación Corporativa**: Cualquier variación de la razón social detectada (`PERLA NEGRA`, `Perla Negra Srl`, `ria negra`, `perlanegra`, etc.) se unifica automáticamente a la etiqueta **`Empresa`**. Si un pago se acreditó a una cuenta particular o de un tercero no autorizado, conserva el nombre detectado para llamar la atención del operador.
-
-### 5.3 Extracción y Normalización de Importes
-La función `normalizeAmount(str)` estandariza los formatos numéricos argentinos a valores tipo `Number`:
-* Formato con miles y coma decimal: `101.600,00` ➔ `101600`
-* Formato con miles sin centavos: `101.600` ➔ `101600`
-* Formato continuo con coma: `100000,00` ➔ `100000`
-* Formato entero plano: `10000` ➔ `10000`
+### 5.3 Normalización de Importes (`normalizeAmount` y `extractAmountFromText`)
+Estandariza formatos argentinos (`101.600,00` → `101600`, tolerando `o`/`O` por `0` en OCR y centavos en superíndice) y evita confundir fechas con montos.
 
 ---
 
-## 6. Lógica de Triple Cotejo de Importes (Alerta en Rojo)
+## 6. Triple Cotejo de Importes y Nomenclatura de Campañas
 
-El frontend (`app.js`) y el backend colaboran para validar la concordancia de tres variables:
+* **Campañas**: El backend y frontend aceptan tanto `nnAA` (`1126`, `1226`) como `CnnAA` (`C1126`), normalizando internamente a 4 dígitos sin `C` y buscando carpetas `CnnAA TOTAL`, `nnAA TOTAL`, `CnnAA` o `nnAA`.
+* **Triple Cotejo**: Compara importe del nombre (`/^C?\d{4}\s+([\d.]+)/i`), importe de fila y `montoDoc` (OCR). Cualquier diferencia o falta de lectura marca la fila en rojo (`⚠️ Importe`) con tooltip explicativo.
 
-```javascript
-// 1. Importe extraído del nombre del archivo tras el código de campaña
-const matchNombre = item.nombre.match(/^C\d{4}\s+([\d.]+)/i);
-const montoNombre = matchNombre ? normalizarMonto(matchNombre[1]) : null;
+---
 
-// 2. Importe en la columna Cliente / Importe
-const montoCliente = normalizarMonto(item.monto);
+## 7. Organización en Lotes de 10 y Exportación `.xlsx`
 
-// 3. Importe extraído por OCR / PDF del documento
-const montoDoc = item.montoDoc !== null ? normalizarMonto(item.montoDoc) : null;
+* **Lotes de 10**: `state.tamanoLote = 10` controla paginación, selección máxima de 10 comprobantes y envío secuencial hacia Google Apps Script.
+* **Excel Nativo (`.xlsx`)**: Todas las exportaciones del sistema (**Registrar**, **Consultar** y **Cargar**) se generan en backend con la librería `xlsx` en formato OpenXML real (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`), respetando los filtros y el orden activo sin advertencias de Microsoft Excel.
 
-// Regla de concordancia estricta
-const coincidenTres = Boolean(
-  montoNombre !== null &&
-  montoCliente !== null &&
-  montoDoc !== null &&
-  montoNombre === montoCliente &&
-  montoNombre === montoDoc
-);
+---
+
+## 8. Endpoints de la API (Puerto `8086`)
+
+Prefijos admitidos: `/api/*`, `/comprobantes_v2/api/*` y `/comprobantes_para_web/api/*`.
+
+| Método y Ruta | Descripción |
+| :--- | :--- |
+| `GET /api/config` / `POST /api/config` | Lee/actualiza configuración local y verifica existencia de Drive. |
+| `GET /api/campanas` | Lista carpetas de campañas detectadas en Drive (ordenadas por año/campaña descendente). |
+| `GET /api/escanear-campana?campana=1126` | Escanea Drive, corre OCR/PDF si falta caché, detecta duplicados, cruza contra `registro_subidos.json` (`SUBIDO`) y `comprobantes_portal` (`fuente = 'consulta_portal'` con `importe > 0` vía `normalizePortalKey()`, asignando `VERIFICADO`), y sincroniza PostgreSQL en segundo plano. |
+| `GET /api/comprobante-preview?campana=...&archivo=...` | Streaming de imagen/PDF para miniatura y vista previa. |
+| `POST /api/subir-comprobante` | Envía comprobante en Base64 a Google Apps Script y persiste en `registro_subidos.json` + `comprobantes_portal`. |
+| `POST /api/actualizar-destinatario` | Actualiza destino en `destinatarios_cache.json` y en `comprobantes_ocr.destino`. |
+| `POST /api/consultar-comprobantes` | Proxy a Google Apps Script por DNI; persiste resultados en `comprobantes_portal` (`fuente = 'consulta_portal'`). |
+| `GET /api/registros-manuales` | Lista `comprobantes_manuales` cruzados (`LEFT JOIN LATERAL`) contra `comprobantes_carpeta` + `comprobantes_ocr` (`tieneArchivo`, `archivoCoincidente`). |
+| `POST /api/registros-manuales` | Inserta en `comprobantes_manuales`, vincula `id_compr_carpeta` si hay coincidencia y da de alta al cliente si no existía. |
+| `DELETE /api/registros-manuales?id=...` | Borrado lógico: marca `estado = 'inactivo'` (nunca ejecuta `DELETE` físico). |
+| `POST /api/cambiar-estado-manual` | Cambia `estado` entre `'activo'` e `'inactivo'`. |
+| `GET /api/comprobantes-carpeta?campana=...` | Consulta tabla pura `comprobantes_carpeta`. |
+| `GET /api/comprobantes-ocr?campana=...` | Consulta tabla pura `comprobantes_ocr` (unida con campaña/archivo). |
+| `GET /api/comprobantes-portal?campana=...&fuente=...` | Consulta tabla `comprobantes_portal`. |
+| `POST /api/sincronizar-comprobantes-carpeta` | Ejecuta `llenarComprobantesCarpeta(campana)` bajo demanda. |
+| `GET /api/exportar-excel-manual?...` | Genera `.xlsx` de `comprobantes_manuales` con todos los filtros y orden activos. |
+| `POST /api/exportar-xlsx` | Genera `.xlsx` nativo genérico desde las filas filtradas en **Cargar** y **Consultar**. |
+| `GET /api/clientes`, `POST /api/clientes`, `GET /api/lideres`, `GET /api/destinos` | Catálogos maestros en PostgreSQL. |
+
+---
+
+## 9. Modelo de Datos y Origen de la Información (`comprobantes_db`)
+
+En PostgreSQL (`comprobantes_db`), cada forma de adquirir información de un comprobante tiene su **propia tabla pura**, con **`comprobantes_carpeta`** como eje relacional:
+
+```mermaid
+erDiagram
+    comprobantes_carpeta ||--o| comprobantes_ocr : "1:1 (FK ON DELETE CASCADE)"
+    comprobantes_carpeta ||--o{ comprobantes_manuales : "1:N opcional (FK)"
+    comprobantes_carpeta ||--o{ comprobantes_portal : "1:N opcional (FK ON DELETE SET NULL)"
+
+    comprobantes_carpeta {
+        serial id_compr_carpeta PK
+        varchar campana "UNIQUE(campana, archivo)"
+        varchar lider_subcarpeta
+        varchar nombre
+        numeric importe
+        varchar archivo "UNIQUE(campana, archivo)"
+        varchar extension
+        bigint tamano_bytes
+        date fecha_archivo
+        varchar hora_archivo
+        text observaciones
+    }
+
+    comprobantes_ocr {
+        serial id_compr_ocr PK
+        int id_compr_carpeta FK "UNIQUE"
+        varchar metodo
+        date fecha
+        varchar hora
+        numeric importe
+        varchar origen
+        varchar destino
+        varchar emisor
+        varchar codigo
+        text texto_crudo
+        boolean leido_ok
+        text observaciones
+    }
+
+    comprobantes_manuales {
+        serial id_compr_manual PK
+        int id_compr_carpeta FK
+        varchar campana
+        date fecha
+        varchar hora
+        varchar nombre
+        numeric importe
+        varchar destino
+        varchar lider
+        varchar estado "CHECK(activo|inactivo)"
+        text observaciones
+    }
+
+    comprobantes_portal {
+        serial id_compr_portal PK
+        int id_compr_carpeta FK
+        varchar fuente "UNIQUE(fuente,campana,nombre_archivo)"
+        varchar campana
+        varchar dni_cliente
+        varchar cliente
+        date fecha
+        varchar hora
+        numeric importe
+        varchar tipo
+        varchar destino
+        varchar nombre_archivo
+        text url_remota
+        varchar codigo_referencia
+        varchar estado_envio
+        varchar subido_por
+        timestamp fecha_subida
+    }
 ```
 
-### Reglas de Presentación:
-* Si `coincidenTres === true`: El nombre de archivo se muestra en `--azul-kaizuna` (`#145890`) o gris si ya está subido.
-* Si `coincidenTres === false`:
-  * El texto se renderiza en **Rojo de Alerta** (`#DC2626`, clase `.receipt-file-title--mismatch`).
-  * Se inserta la etiqueta visible `⚠️ Importe`.
-  * Se asigna el atributo `title` con el desglose del error (ej: *«Discrepancia: El nombre dice $225650 pero el comprobante dice $225950»*).
+### 9.1 Claves Primarias, Foráneas y Restricciones Verificadas
+| Tabla | PK | FK | `UNIQUE` / `CHECK` |
+| :--- | :--- | :--- | :--- |
+| **`comprobantes_carpeta`** | `id_compr_carpeta` | *(eje)* | `UNIQUE (campana, archivo)` |
+| **`comprobantes_manuales`** | `id_compr_manual` | `id_compr_carpeta` → `comprobantes_carpeta` | `CHECK (estado IN ('activo', 'inactivo'))` |
+| **`comprobantes_ocr`** | `id_compr_ocr` | `id_compr_carpeta` → `comprobantes_carpeta` (`ON DELETE CASCADE`) | `UNIQUE (id_compr_carpeta)` |
+| **`comprobantes_portal`** | `id_compr_portal` | `id_compr_carpeta` → `comprobantes_carpeta` (`ON DELETE SET NULL`) | `UNIQUE (fuente, campana, nombre_archivo)` |
+| **`clientes`** | `id` | — | — |
+| **`lideres`** | `id` | — | `UNIQUE (nombre)` |
+| **`destinos`** | `id` | — | `UNIQUE (nombre)` |
+| **`usuarios`** | `id` | — | `UNIQUE (username)` |
+
+### 9.2 Cruce de Auditoría (`comprobantes_manuales` ↔ `comprobantes_carpeta` + `comprobantes_ocr`)
+En `GET /api/registros-manuales`, `POST /api/registros-manuales` y `GET /api/exportar-excel-manual`, se ejecuta un `LEFT JOIN LATERAL` desde `comprobantes_manuales m` hacia `comprobantes_carpeta c LEFT JOIN comprobantes_ocr o ON o.id_compr_carpeta = c.id_compr_carpeta`, validando:
+1. Misma campaña normalizada (sin prefijo `C`).
+2. `ABS(COALESCE(c.importe, o.importe, -1) - m.importe) < 1`.
+3. Destino equivalente (`COALESCE(o.destino, 'Empresa')`).
+4. Coincidencia exacta o parcial de nombre (`c.nombre` vs `m.nombre`, priorizando exacta).
 
 ---
 
-## 7. Organización por Lotes (Hasta 10 por Envío) y Ordenamiento
+## 10. Diagnóstico y Comandos de Mantenimiento
 
-### 7.1 Lotes de Subida de hasta 10 Comprobantes
-El portal de destino impone un límite de **10 comprobantes por transmisión**. El frontend implementa esta restricción de forma nativa:
-* **Estado de Lote**: `state.tamanoLote = 10`, `state.loteActual = 1` (o `0` para "Ver Todos").
-* **Segmentación de Datos**: `getArchivosVisibles()` aplica paginación reactiva sobre los archivos filtrados y ordenados (`todosFiltrados.slice(inicio, fin)`).
-* **Control Estricto de Selección**: `window.toggleSeleccionArchivo` bloquea cualquier intento de marcar un 11° comprobante simultáneo, emitiendo una notificación informativa.
-* **Procesamiento de Envío**: `subirComprobantesFaltantes()` toma estrictamente `aSubir.slice(0, 10)` y, tras concluir el lote, avanza automáticamente a los siguientes 10 comprobantes pendientes.
-
-### 7.2 Ordenamiento Multi-Criterio de la Tabla
-La tabla cuenta con cabeceras ordenables interactivas controladas por `state.ordenCampana: { campo, direccion }`:
-* **Por Nombre de Archivo**: `a.nombre.localeCompare(b.nombre, undefined, { numeric: true, sensitivity: 'base' })` (ordenamiento natural considerando números).
-* **Por Cliente**: Comparación alfabética insensible a mayúsculas sobre `a.cliente`.
-* **Por Importe**: Comparación numérica basada en `normalizarMonto(a.monto)`.
-* Cada cabecera expone indicadores direccionales reactivos (`▲` para ascendente, `▼` para descendente, `⇅` para neutro).
-
----
-
-## 8. Endpoints de la API
-
-Prefijo admitido: `/api/*` y `/comprobantes_para_web/api/*`.
-
-### `GET /api/config`
-Devuelve la configuración del sistema y verifica la existencia del directorio de Drive.
-* **Respuesta**: `{ "ok": true, "config": { "driveBasePath": "C:\\PerlaNegra\\02 PAGOS" }, "folderExists": true }`
-
-### `GET /api/campanas`
-Explora el directorio base y devuelve todas las carpetas que coincidan con el patrón de campaña `CnnAA`.
-
-### `GET /api/escanear-campana?campana=C1026`
-Escanea la carpeta de la campaña seleccionada:
-* Lista todos los archivos `.jpg`, `.jpeg`, `.png` y `.pdf`.
-* Consulta `destinatarios_cache.json`; para los archivos no cacheados, ejecuta OCR y extracción de importes.
-* Cruza contra `registro_subidos.json` para definir `estado` (`PENDIENTE` o `SUBIDO`).
-* **Respuesta**:
-  ```json
-  {
-    "ok": true,
-    "campana": "C1026",
-    "carpeta": "C:\\PerlaNegra\\02 PAGOS\\C1026 TOTAL",
-    "totalArchivos": 61,
-    "totalSubidos": 0,
-    "totalPendientes": 61,
-    "archivos": [
-      {
-        "nombre": "c1026 10000 clara nieto.jpeg",
-        "monto": "10000",
-        "montoDoc": 10000,
-        "cliente": "clara nieto",
-        "origen": "Naranja X",
-        "destinatario": "Empresa",
-        "estado": "PENDIENTE",
-        "subidoInfo": null
-      }
-    ]
-  }
-  ```
-
-### `GET /api/comprobante-preview?campana=C1026&archivo=nombre.jpeg`
-Sirve el archivo para visualización en navegador o miniatura. Implementa streaming con manejo de eventos `'error'` para tolerar archivos no hidratados de Drive.
-
-### `POST /api/subir-comprobante`
-Envía el comprobante individual en Base64 al webhook de Google Apps Script:
-* **Endpoint Remoto**: `https://script.google.com/macros/s/AKfycbxMpLnqYvBR7A9OyliThTVm0VclyNIgRVflD9l3cM_2ry34971Z4lk5oJFT6Uw3S6ln/exec`
-* **Payload**:
-  ```json
-  {
-    "dni": "0",
-    "archivo": "<Base64_String>",
-    "nombreArchivo": "c1026 10000 clara nieto.jpeg",
-    "mimeType": "image/jpeg",
-    "campana": "C1026"
-  }
-  ```
-* Tras la confirmación, actualiza de inmediato `registro_subidos.json`.
-
----
-
-## 8. Diagnóstico y Comandos de Mantenimiento
-
-### Comprobar estado del servidor
+### Verificar servidores activos (v1 en `8085` y v2 en `8086`)
 ```powershell
-Get-NetTCPConnection -LocalPort 80 -ErrorAction SilentlyContinue | Select-Object LocalAddress, LocalPort, State, OwningProcess
+Get-NetTCPConnection -LocalPort 8085,8086 -State Listen | Select-Object LocalAddress, LocalPort, State, OwningProcess
 ```
 
-### Reiniciar el servicio manualmente
+### Sincronizar manualmente una campaña hacia PostgreSQL (`comprobantes_carpeta` + `comprobantes_ocr` + `comprobantes_portal`)
 ```powershell
-Stop-Process -Name node -Force -ErrorAction SilentlyContinue
-Start-Process "C:\Users\Administrador\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\servidor_tgpn_startup.vbs"
+cd C:\TGPN\comprobantes_v2
+node llenar_comprobantes_carpeta.js 1126
 ```
 
-### Probar OCR manualmente en una imagen
+### Ejecutar pruebas unitarias de parsers
 ```powershell
-powershell -ExecutionPolicy Bypass -File C:\TGPN\comprobantes_para_web\extract_ocr.ps1 -FolderPath "C:\PerlaNegra\02 PAGOS\C1026 TOTAL"
+cd C:\TGPN\comprobantes_v2
+node tests/parsers.test.js
 ```
 
-### Limpiar caché de OCR (para forzar relectura de una campaña)
-Basta con eliminar el archivo `destinatarios_cache.json`:
+### Probar OCR manualmente en una carpeta
 ```powershell
-Remove-Item "C:\TGPN\comprobantes_para_web\destinatarios_cache.json" -ErrorAction SilentlyContinue
+powershell -ExecutionPolicy Bypass -File C:\TGPN\comprobantes_v2\extract_ocr.ps1 -FolderPath "G:\.shortcut-targets-by-id\1TCwvDPYSvp6HJ_dn2uIPsV0AOxMGJPTA\271026 Perla Negra\02 PAGOS\C1126 TOTAL"
 ```
-El sistema lo regenerará automáticamente en el siguiente escaneo.
+
+### Limpiar caché de OCR (para forzar relectura)
+```powershell
+Remove-Item "C:\TGPN\comprobantes_v2\destinatarios_cache.json" -ErrorAction SilentlyContinue
+```
+
+---
+
+## Actualización (Diciembre 2026)
+
+* **`PUT /api/registros-manuales`**: Nuevo endpoint para editar todos los campos de un registro en `comprobantes_manuales` desde el modal `window.abrirFichaManual` (`Comprobantes/js/manual-module.js`).
+* **Modal Ficha Completa en Cargar (`window.abrirFichaComprobante`)**: Muestra la metadata completa del archivo escaneado en `Comprobantes/app.js` y permite cambiar el destino vía `/api/actualizar-destinatario`.
+* **Vinculación en Registrar con OCR pendiente**: `GET /api/registros-manuales` permite vincular archivos de `comprobantes_carpeta` cuando `comprobantes_ocr.destino` es `'No identificado'`, `'No legible'` o `'Pendiente de sincronizar'`.

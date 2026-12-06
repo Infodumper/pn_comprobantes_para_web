@@ -13,11 +13,19 @@ import {
   postRegistroManual,
   deleteRegistroManual,
   cambiarEstadoRegistroManual
-} from "./api-client.js";
+} from "./api-client.js?v=20261201_02";
 
-import { formatearMoneda, escaparHtml, escaparAtributo } from "./state.js";
+import { API_URL, formatearMoneda, escaparHtml, escaparAtributo } from "./state.js?v=20261201_02";
 
 const STORAGE_KEY_LAST_CAMPANA = "comprobantes_v2_last_campana";
+
+/** Formatea una fecha YYYY-MM-DD a dd-mm-aa. */
+function formatearFechaCorta(fechaStr) {
+  if (!fechaStr) return "—";
+  const m = String(fechaStr).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[3]}-${m[2]}-${m[1].slice(2)}`;
+  return fechaStr;
+}
 
 const manualState = {
   destinos: [],
@@ -79,6 +87,9 @@ export async function setupManualModule() {
   const btnToggleTabla = document.getElementById("btn-toggle-tabla-manual");
   const headerTabla = document.getElementById("header-tabla-manual");
   const bodyTabla = document.getElementById("body-tabla-manual");
+  const btnToggleFiltros = document.getElementById("btn-toggle-filtros-manual");
+  const headerFiltros = document.getElementById("header-filtros-manual");
+  const bodyFiltros = document.getElementById("body-filtros-manual");
 
   // Autocompletado interactivo de Clientes
   const dropdownClientes = document.getElementById("clientes-autocomplete-dropdown");
@@ -505,6 +516,17 @@ export async function setupManualModule() {
   if (btnToggleTabla) btnToggleTabla.addEventListener("click", (e) => { e.stopPropagation(); toggleTablaCollapse(); });
   if (headerTabla) headerTabla.addEventListener("click", toggleTablaCollapse);
 
+  // Colapsar y expandir Filtros
+  function toggleFiltrosCollapse() {
+    if (!bodyFiltros) return;
+    const isHidden = bodyFiltros.classList.toggle("is-collapsed");
+    if (headerFiltros) headerFiltros.classList.toggle("is-collapsed", isHidden);
+    const icon = btnToggleFiltros ? btnToggleFiltros.querySelector(".toggle-icon") : null;
+    if (icon) icon.textContent = isHidden ? "▼" : "▲";
+  }
+  if (btnToggleFiltros) btnToggleFiltros.addEventListener("click", (e) => { e.stopPropagation(); toggleFiltrosCollapse(); });
+  if (headerFiltros) headerFiltros.addEventListener("click", toggleFiltrosCollapse);
+
   // 4.1 Botón Exportar Excel con filtros y orden activo
   if (btnExportarExcel) {
     btnExportarExcel.addEventListener("click", () => {
@@ -612,6 +634,17 @@ async function cargarRegistros() {
     }
   } catch (e) {
     console.warn("No se pudieron cargar los registros manuales:", e);
+    const tbody = document.getElementById("tabla-manual-body");
+    if (tbody) {
+      tbody.innerHTML = `
+        <tr>
+          <td colspan="9" class="text-center" style="padding: 2rem 1rem; color: #DC2626;">
+            <strong>No se pudo conectar con la API de Comprobantes v2 (${escaparHtml(getApiBaseUrl() || window.location.origin)}).</strong><br/>
+            <span style="font-size: 0.85rem; color: var(--gris-medio);">Verificá que el servidor de comprobantes_v2 esté corriendo en el puerto 8086.</span>
+          </td>
+        </tr>
+      `;
+    }
   }
 }
 
@@ -781,37 +814,33 @@ function renderTablaManual() {
 
     const nombreHtml = `
       <div class="nombre-cliente-wrapper">
-        <span class="nombre-cliente-text">${escaparHtml(r.nombre)}</span>
-        ${tieneArchivo
-          ? `<span class="subtexto-con-archivo" title="Archivo coincidente en carpeta: ${escaparAtributo(r.archivoCoincidente || '')}">✓ En carpeta</span>`
-          : `<span class="subtexto-sin-archivo" title="Sin archivo coincidente en carpeta (Campaña, Nombre, Importe o Destino)">⚠️ Sin Archivo</span>`
-        }
+        <span class="nombre-cliente-text" style="cursor:pointer;" title="Clic para ver y editar la ficha completa" onclick="window.abrirFichaManual('${r.id}')">${escaparHtml(r.nombre)}</span>
+        <div style="display:flex; flex-wrap:wrap; gap:0.35rem; align-items:center;">
+          ${tieneArchivo
+            ? `<span class="subtexto-con-archivo" title="Archivo coincidente en carpeta: ${escaparAtributo(r.archivoCoincidente || '')}">✓ En carpeta</span>`
+            : `<span class="subtexto-sin-archivo" title="Sin archivo coincidente en carpeta (Campaña, Nombre, Importe o Destino)">⚠️ Sin Archivo</span>`
+          }
+          ${r.tienePedido === false
+            ? `<span class="subtexto-sin-archivo" title="Sin pedido a su nombre en esta campaña">⚠️ Sin Pedido</span>`
+            : ``
+          }
+        </div>
       </div>
     `;
 
     return `
       <tr class="${rowClass}">
-        <td><strong>${escaparHtml(r.fecha || "—")}</strong></td>
+        <td style="white-space: nowrap;"><strong>${escaparHtml(formatearFechaCorta(r.fecha))}</strong></td>
         <td><span class="badge badge--accent">${escaparHtml(r.campana)}</span></td>
         <td>${escaparHtml(r.lider || "ESTEVEZ PAOLA")}</td>
         <td>${nombreHtml}</td>
         <td>
           <span class="${badgeClass}">
-            ${badgeIcon} ${escaparHtml(r.destino)}
+            ${escaparHtml(r.destino)}
           </span>
         </td>
-        <td class="text-right" style="font-weight: 700; color: var(--azul-kaizuna); font-size: 0.98rem;">
+        <td class="text-right" style="font-weight: 700; color: var(--azul-kaizuna); font-size: 0.98rem; white-space: nowrap;">
           ${formatearMoneda(r.importe)}
-        </td>
-        <td class="text-center">
-          <span class="badge-estado ${badgeEstadoClass}">
-            ${badgeEstadoTexto}
-          </span>
-        </td>
-        <td>
-          <span class="obs-cell" title="${escaparHtml(r.observaciones || '')}">
-            ${r.observaciones ? escaparHtml(r.observaciones) : '<span style="color: #CBD5E1;">—</span>'}
-          </span>
         </td>
         <td class="text-center">
           ${esInactivo
@@ -868,4 +897,91 @@ window.cambiarEstadoRegistroManual = async function (id, nuevoEstado, nombre) {
     console.error("Error cambiando estado:", err);
     alert("No se pudo actualizar el estado en el servidor.");
   }
+};
+
+
+window.abrirFichaManual = function(id) {
+  const lista = manualState.registros || [];
+  const r = lista.find(x => String(x.id) === String(id));
+  if (!r) return;
+
+  let modal = document.getElementById("modal-ficha-manual");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "modal-ficha-manual";
+    modal.style.cssText = "position:fixed;inset:0;background:rgba(15,23,42,0.55);display:flex;align-items:center;justify-content:center;z-index:9999;padding:1rem;";
+    modal.addEventListener("click", (e) => { if (e.target === modal) modal.style.display = "none"; });
+    document.body.appendChild(modal);
+  }
+
+  const field = (label, idInput, type, val) =>
+    '<div style="display:flex;flex-direction:column;gap:0.25rem;">' +
+      '<label for="' + idInput + '" style="font-size:0.8rem;font-weight:600;color:#475569;">' + label + '</label>' +
+      '<input type="' + type + '" id="' + idInput + '" value="' + escaparAtributo(val ?? '') + '" style="padding:0.45rem 0.7rem;border:1px solid #CBD5E1;border-radius:0.45rem;font-size:0.88rem;width:100%;" />' +
+    '</div>';
+
+  modal.innerHTML =
+    '<div style="background:#fff;border-radius:1rem;max-width:620px;width:100%;max-height:90vh;overflow-y:auto;box-shadow:0 20px 40px rgba(0,0,0,0.2);padding:1.35rem;">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;margin-bottom:1rem;border-bottom:1px solid #E2E8F0;padding-bottom:0.75rem;">' +
+        '<h3 style="margin:0;font-size:1.15rem;color:#0F172A;">Ficha Completa (Registro #' + escaparHtml(String(r.id)) + ')</h3>' +
+        '<button type="button" onclick="document.getElementById(\'modal-ficha-manual\').style.display=\'none\'" style="border:none;background:#F1F5F9;border-radius:0.5rem;padding:0.35rem 0.7rem;cursor:pointer;font-weight:600;">✕</button>' +
+      '</div>' +
+      '<form id="form-ficha-manual" style="display:flex;flex-direction:column;gap:0.85rem;">' +
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0.75rem;">' +
+          field("Campaña", "fm-campana", "text", r.campana) +
+          field("Fecha", "fm-fecha", "date", r.fecha) +
+          field("Líder", "fm-lider", "text", r.lider || "ESTEVEZ PAOLA") +
+          field("Nombre (Cliente)", "fm-nombre", "text", r.nombre) +
+          field("Destino", "fm-destino", "text", r.destino || "Empresa") +
+          field("Importe ($)", "fm-importe", "number", r.importe) +
+          '<div style="display:flex;flex-direction:column;gap:0.25rem;">' +
+            '<label for="fm-estado" style="font-size:0.8rem;font-weight:600;color:#475569;">Estado</label>' +
+            '<select id="fm-estado" style="padding:0.45rem 0.7rem;border:1px solid #CBD5E1;border-radius:0.45rem;font-size:0.88rem;background:#fff;">' +
+              '<option value="activo" ' + (String(r.estado || "activo").toLowerCase() === "activo" ? "selected" : "") + '>Activo</option>' +
+              '<option value="inactivo" ' + (String(r.estado || "").toLowerCase() === "inactivo" ? "selected" : "") + '>Inactivo</option>' +
+            '</select>' +
+          '</div>' +
+        '</div>' +
+        field("Observaciones", "fm-observaciones", "text", r.observaciones || "") +
+        '<div style="font-size:0.8rem;color:#64748B;background:#F8FAFC;padding:0.55rem 0.75rem;border-radius:0.5rem;border:1px solid #E2E8F0;">' +
+          '<strong>Archivo en carpeta:</strong> ' + (r.tieneArchivo ? escaparHtml(r.archivoCoincidente || "Sí") : "⚠️ Sin Archivo coincidente") +
+        '</div>' +
+        '<div id="fm-msg" style="font-size:0.85rem;color:#DC2626;display:none;"></div>' +
+        '<div style="display:flex;justify-content:flex-end;gap:0.65rem;margin-top:0.25rem;">' +
+          '<button type="button" onclick="document.getElementById(\'modal-ficha-manual\').style.display=\'none\'" style="padding:0.5rem 1rem;border:1px solid #CBD5E1;background:#fff;border-radius:0.5rem;cursor:pointer;font-weight:600;">Cancelar</button>' +
+          '<button type="submit" style="padding:0.5rem 1.1rem;border:none;background:#0A7BA8;color:#fff;border-radius:0.5rem;cursor:pointer;font-weight:600;">Guardar Cambios</button>' +
+        '</div>' +
+      '</form>' +
+    '</div>';
+  modal.style.display = "flex";
+
+  document.getElementById("form-ficha-manual").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msgEl = document.getElementById("fm-msg");
+    msgEl.style.display = "none";
+    try {
+      const res = await fetch(API_URL + "/api/registros-manuales", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: r.id,
+          campana: document.getElementById("fm-campana").value.trim(),
+          fecha: document.getElementById("fm-fecha").value.trim(),
+          lider: document.getElementById("fm-lider").value.trim(),
+          nombre: document.getElementById("fm-nombre").value.trim(),
+          destino: document.getElementById("fm-destino").value.trim(),
+          importe: Number(document.getElementById("fm-importe").value),
+          estado: document.getElementById("fm-estado").value,
+          observaciones: document.getElementById("fm-observaciones").value.trim()
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || "No se pudo guardar");
+      modal.style.display = "none";
+      if (typeof cargarRegistrosManuales === "function") cargarRegistrosManuales();
+    } catch (err) {
+      msgEl.textContent = "Error: " + err.message;
+      msgEl.style.display = "block";
+    }
+  });
 };

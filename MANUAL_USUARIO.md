@@ -1,158 +1,199 @@
 # Manual de Usuario
-## Sistema de Comprobantes Web · Perla Negra SRL
+## Sistema de Comprobantes Web v2 · Costa Atlántica / Perla Negra SRL
 
-Bienvenido al **Sistema de Comprobantes Web de Perla Negra SRL**. Esta plataforma permite consultar el historial de comprobantes registrados por cliente y automatizar la lectura, verificación y carga masiva de comprobantes organizados por campaña en Google Drive.
+Bienvenido al **Sistema de Comprobantes Web v2**. Esta plataforma permite registrar comprobantes manualmente con auditoría automática contra Google Drive, consultar el historial de comprobantes cargados en Perla Negra por DNI y automatizar la lectura OCR, verificación y carga masiva de comprobantes por campaña.
 
 ---
 
 ## 1. Acceso al Sistema
 
-### 1.1 Inicio Automático
-El sistema cuenta con un servidor unificado que inicia automáticamente en segundo plano cada vez que se enciende o reinicia el equipo con Windows 11. No es necesario abrir terminales ni ejecutar comandos manuales.
+### 1.1 Inicio Automático y Convivencia de Versiones
+Al encender o reiniciar Windows 11, el sistema levanta automáticamente en segundo plano **ambas versiones en paralelo** sin interferirse:
 
-### 1.2 Formas de Ingresar
-* **Desde el Escritorio**: Haz doble clic en el acceso directo **Comprobantes Web**.
-* **Desde cualquier navegador web** (Chrome, Edge, Firefox):
-  * Ingresa a: [http://localhost/comprobantes_para_web/](http://localhost/comprobantes_para_web/)
-* **Desde otros equipos de la red local**:
-  * Ingresa a: `http://192.168.0.9/comprobantes_para_web/`
+| Versión | Entorno | Puerto | Acceso Local / Red |
+| :--- | :--- | :---: | :--- |
+| **Comprobantes v2** *(este manual)* | Nuevo / Mejora (PostgreSQL) | **`8086`** | `http://localhost:8086/` o `http://192.168.0.9/comprobantes_v2/` |
+| **Comprobantes Web (v1)** | Producción actual | **`8085`** | `http://localhost:8085/` o `http://192.168.0.9/comprobantes_para_web/` |
+
+### 1.2 Formas de Ingresar a Comprobantes v2
+* **En el equipo servidor**: Abrí [http://localhost:8086/](http://localhost:8086/) (o ejecutá `iniciar_servidor.bat` si lo cerraste manualmente).
+* **Desde cualquier equipo de la red local**: Ingresá a `http://192.168.0.9/comprobantes_v2/` o directamente a `http://192.168.0.9:8086/`.
 
 ---
 
 ## 2. Navegación Principal
 
-En la parte superior de la pantalla encontrarás el menú de navegación con dos módulos principales:
+En la barra superior encontrarás los **tres módulos principales**:
 
-1. 📄 **Ver Comprobantes Cargados**: Consulta histórica de comprobantes registrados en Perla Negra por DNI.
-2. 📤 **Cargar Comprobantes**: Automatización del escaneo de carpetas de campañas en Google Drive, verificación de importes y subida por lotes.
+1. 📝 **Registrar Comprobantes**: Carga manual rápida de comprobantes en PostgreSQL, control automático contra los archivos de Drive (`Sin Archivo` / `En carpeta`), borrado lógico (`Activo` / `Inactivo`) y exportación a Excel `.xlsx`.
+2. 📄 **Ver Comprobantes Cargados**: Consulta histórica de comprobantes registrados en Perla Negra por DNI.
+3. 📤 **Cargar Comprobantes**: Escaneo automático de carpetas de campaña en Google Drive, lectura OCR, verificación de importes y subida por lotes de hasta 10 comprobantes.
 
-En el extremo superior derecho, el indicador **API Conectada** confirma que el enlace con la base de datos de Perla Negra se encuentra operativo.
-
----
-
-## 3. Módulo 1: Ver Comprobantes Cargados
-
-Este módulo permite visualizar el listado completo de pagos y transferencias registradas para un cliente en la base central de Perla Negra SRL.
-
-### 3.1 Cómo realizar una consulta
-1. Haz clic en la pestaña **Ver Comprobantes Cargados**.
-2. En la casilla **DNI del Cliente**, ingresa el número de documento (con o sin puntos, por ejemplo: `30123456`).
-3. Presiona la tecla **Enter** o haz clic en el botón azul **Consultar Comprobantes**.
-
-### 3.2 Visualización de Resultados
-Una vez realizada la consulta, el sistema muestra:
-* **Ficha del Cliente**: Nombre completo, DNI, cantidad total de comprobantes encontrados y métricas de monto total, cantidad de campañas y meses registrados.
-* **Filtro por Campaña**:
-  * **Selector Desplegable y Pastillas Rápidas**: Permite filtrar instantáneamente por campaña (`C1126`, `C1026`, etc.) o ver `Todas las Campañas`. Cada pastilla muestra la cantidad de comprobantes registrados para esa campaña.
-  * **Insignia de Campaña**: Cada fila en la vista Tabla y cada tarjeta en la vista Por Meses muestra la insignia azul con el código de su campaña (ej: `C1126`).
-* **Alternancia de Vistas**:
-  * **Por Meses (Predeterminado)**: Organiza los comprobantes en tarjetas agrupadas cronológicamente por mes y año.
-  * **Tabla**: Muestra un listado tabular continuo con columnas de Fecha/Hora, Campaña, Archivo, Tipo, Monto y botón de visualización.
-* **Ver Comprobante Original**: Cada tarjeta o fila cuenta con un botón para abrir el archivo original directamente en una pestaña nueva.
-
-### 3.3 Exportación de Datos
-En la esquina superior de los resultados dispones de botones para exportar el listado (respetando los filtros activos de búsqueda y campaña):
-* **Descargar Excel (.xls)**: Genera una planilla compatible con Microsoft Excel con fecha, cliente, campaña, montos y enlaces a cada archivo.
-* **Descargar JSON**: Exporta la estructura completa de datos en formato JSON para integraciones externas.
+En el extremo superior derecho, el indicador **API Conectada** confirma el enlace operativo con el servidor.
 
 ---
 
-## 4. Módulo 2: Cargar Comprobantes (Automatización por Campaña)
+## 3. Módulo 1: Registrar Comprobantes (Carga Manual)
 
-Este módulo automatiza la lectura y carga de comprobantes desde las carpetas locales sincronizadas de Google Drive (`C:\PerlaNegra\02 PAGOS`).
+Permite registrar los pagos a medida que ingresan y auditarlos contra los comprobantes reales guardados en las carpetas de Google Drive.
 
-### 4.1 Formato de Campañas
-Las campañas se identifican con la nomenclatura **`CnnAA`**:
-* **`C`**: Identificador de Campaña.
-* **`nn`**: Número de dos dígitos de la campaña (ej. `09`, `10`, `13` para la campaña extra de diciembre).
-* **`AA`**: Dos dígitos del año (ej. `26` para 2026).
-* *Ejemplos válidos*: `C1026`, `C0926`, `C1326`.
+### 3.1 Tarjeta "Registrar Comprobante" (Colapsable `▲ / ▼`)
+* **Campaña**: Código de 4 dígitos `nnAA` (ej. `1126`, `1226`). Se autocompleta recordando la última utilizada.
+* **Fecha**: Pre-cargada con la fecha actual (modificable).
+* **Nombre (Cliente)**: Campo con **autocompletado inteligente** conectado al catálogo de clientes. Si el cliente no existe, hacé clic en **`+ Agregar nuevo cliente`** para darlo de alta sin salir de la pantalla.
+* **Importe ($)**: Monto de la transferencia.
+* **Destino**: Desplegable cerrado (`🏢 Empresa` o `👤 Paola`).
+* **Líder**: Desplegable con el catálogo de líderes comerciales.
+* **Estado**: `Activo` (predeterminado) o `Inactivo`.
+* **Observaciones**: Notas libres opcionales.
+* **Carga rápida consecutiva**: Al pulsar **Guardar Registro**, solo se limpian Cliente, Importe y Observaciones (conservando Campaña, Fecha, Destino y Líder) para agilizar cargas múltiples.
 
-### 4.2 Escaneo de una Campaña
-1. Dirígete a la pestaña **Cargar Comprobantes**.
-2. Selecciona una de las carpetas detectadas en los accesos rápidos (ej: `📁 C1026`) o escribe el código en el recuadro y pulsa **Escanear Carpeta de Campaña**.
-3. El sistema inspecciona los archivos, lee su contenido y presenta el resumen:
-   * **Encontrados**: Cantidad total de archivos en la carpeta de Drive.
-   * **Ya Subidos**: Cantidad de comprobantes registrados previamente en el sistema.
-   * **Faltan Subir**: Comprobantes pendientes de carga.
+### 3.2 Tarjeta "Comprobantes Registrados" (Colapsable `▲ / ▼`)
+* **Botón de contraer/expandir (`▲ / ▼`)**: Ubicado en la esquina superior derecha de ambas tarjetas, para ganar espacio en pantalla cuando trabajás solo con el formulario o solo con la tabla.
+* **Filtros combinables**:
+  * **Campaña**, **Líder**, **Destino** (`Empresa` / `Paola`), **Archivo** (`Todos`, `⚠️ Sin Archivo`, `✓ Con Archivo`), **Estado** (`Todos`, `Solo Activos`, `Solo Inactivos`) y **Buscar** (texto libre).
+  * Hacer clic en la caja métrica roja **`Sin Archivo`** filtra directamente los registros sin respaldo en Drive.
+* **Ordenamiento**: Hacé clic en cualquier encabezado de la tabla (`Fecha`, `Campaña`, `Líder`, `Nombre`, `Destino`, `Importe`, `Estado`) para ordenar ascendente o descendente.
+* **Auditoría automática contra Drive (`⚠️ Sin Archivo`)**:
+  * Cada comprobante manual se cruza automáticamente contra la carpeta de la campaña (comparando **Campaña**, **Nombre**, **Importe** y **Destino**).
+  * Si existe el archivo coincidente, debajo del nombre se muestra **`✓ En carpeta`**.
+  * Si **no** existe archivo coincidente, la fila completa se resalta con **fondo rojizo suave** y debajo del nombre aparece **`⚠️ Sin Archivo`**.
+* **Borrado lógico (nunca se borra un registro)**:
+  * Al hacer clic en la papelera (`🗑️`), el registro **no se elimina de la base de datos**: pasa a estado **`Inactivo`**, su nombre aparece tachado/atenuado y deja de sumar en el total acumulado.
+  * Los registros inactivos muestran el botón **`↺` (Reactivar)** para volver a ponerlos como `Activo` en cualquier momento.
+* **Exportar Excel (`.xlsx`)**: Descarga una planilla nativa de Microsoft Excel con exactamente los registros filtrados y el orden activo, incluyendo estado del registro y estado del archivo.
 
 ---
 
-## 5. La Tabla de Comprobantes y Ordenamiento Interactivo
+## 4. Módulo 2: Ver Comprobantes Cargados
 
-La tabla presenta la información ordenada y estructurada en cinco columnas estratégicas, permitiendo **ordenamiento interactivo con un solo clic**:
+Permite consultar el listado histórico de pagos registrados para un cliente en la base central de Perla Negra SRL.
 
-| Columna | Descripción y Ordenamiento |
+### 4.1 Cómo realizar una consulta
+1. Hacé clic en **Ver Comprobantes Cargados**.
+2. Ingresá el **DNI del Cliente** (con o sin puntos) y pulsá **Consultar Comprobantes**.
+
+### 4.2 Visualización y Exportación
+* **Ficha del Cliente**: Nombre, DNI, cantidad de comprobantes, monto total, campañas y meses detectados.
+* **Filtro por Campaña**: Selector desplegable y pastillas rápidas con contador por campaña.
+* **Vistas**: **Por Meses** (tarjetas cronológicas) o **Tabla** (listado tabular con acceso directo al comprobante original).
+* **Exportación**:
+  * **Descargar Excel (`.xlsx`)**: Genera un archivo Excel nativo (sin advertencias de formato) respetando el filtro de campaña y búsqueda activa.
+  * **Descargar JSON**: Exporta los datos completos en formato JSON.
+
+---
+
+## 5. Módulo 3: Cargar Comprobantes (Automatización por Campaña)
+
+Automatiza la lectura, verificación OCR y carga masiva de comprobantes desde las carpetas locales sincronizadas de Google Drive.
+
+### 5.1 Formato de Campañas
+* Las campañas se identifican con 4 dígitos **`nnAA`** (dos dígitos de campaña + dos de año, ej. `1126`, `1226`, `1326`).
+* El sistema reconoce automáticamente tanto carpetas históricas con **`C` delante** (`C1126 TOTAL`, `C1026 TOTAL`) como las nuevas carpetas sin `C` (`1226 TOTAL`).
+
+### 5.2 Escaneo y Tabla de Comprobantes
+1. Seleccioná la campaña en el desplegable y pulsá **Escanear Carpeta de Campaña**.
+2. El sistema inspecciona los archivos (`.jpg`, `.jpeg`, `.png`, `.pdf`), ejecuta OCR cuando es necesario y muestra: **Encontrados**, **Ya Subidos**, **Faltan Subir** y **Duplicados**.
+3. La tabla permite filtrar por estado, destino (`Empresa` / `No Empresa`) o texto libre, ordenar haciendo clic en los encabezados, y **exportar a Excel nativo (`.xlsx`)** respetando los filtros activos.
+
+| Columna | Descripción |
 | :--- | :--- |
-| **Casilla (☑)** | Permite seleccionar qué comprobantes subir en el lote activo (hasta 10). Incluye casilla maestra en cabecera para marcar/desmarcar los comprobantes del lote. Los ya subidos aparecen desactivados en gris. |
-| **Nombre del Archivo ⇅** | Muestra el nombre físico del archivo y, debajo, una cápsula con la lectura inteligente: `DESDE: (Banco emisor) • PARA: Empresa`. Si el destino **NO es Empresa**, se resalta en **ROJO** con la insignia `⚠️ No Empresa` y la fila se destaca para evitar su envío involuntario. **Haz clic en el encabezado para ordenar alfabéticamente (A-Z o Z-A)**. |
-| **Cliente ⇅ / Importe ⇅** | Nombre del cliente arriba y el importe en verde abajo. **Haz clic sobre "Cliente" para ordenar alfabéticamente por cliente, o sobre "Importe" para ordenar numéricamente por monto (menor a mayor o viceversa)**. |
-| **Imagen** | Miniatura del comprobante. Al posar el cursor sobre la imagen, esta **se amplía (zoom)** automáticamente para verificar los datos sin salir de la pantalla. Si es un PDF, muestra el botón para abrirlo. |
-| **Estado** | Indicador circular con letra inicial y color normado: **P** (Pendiente), **E** (Enviado), **F** (Fallido). |
+| **Casilla (☑)** | Selecciona los comprobantes a subir en el lote activo (máximo 10). Los ya subidos quedan desactivados. |
+| **Nombre del Archivo ⇅** | Muestra el archivo y su lectura OCR: `DESDE: (Banco emisor) • PARA: Empresa`. Si el destino **NO es Empresa**, se destaca en rojo con `⚠️ No Empresa`. |
+| **Cliente ⇅ / Importe ⇅** | Nombre del cliente extraído del archivo e importe en verde. |
+| **Imagen** | Miniatura con ampliación automática al pasar el cursor (o botón para abrir si es PDF). |
+| **Estado** | Indicador normado: **P** (Pendiente, naranja), **E** (Enviado desde esta app, verde), **V** (Verificado con importe en el portal vía *Ver*, azul) y **F** (Fallido, rojo). Los estados **E** y **V** se contabilizan en *Ya Subidos* y no se vuelven a subir. |
 
 ---
 
 ## 6. Organización en Lotes de hasta 10 Comprobantes
 
-Debido a que el portal central admite la carga de **hasta 10 comprobantes por vez**, la aplicación organiza los comprobantes automáticamente en **Lotes de 10**:
+Como el portal central admite hasta **10 comprobantes por envío**, la pantalla agrupa los archivos automáticamente en lotes de 10:
 
-1. **Barra de Lotes (`Lote 1`, `Lote 2`... `Ver Todos`)**:
-   * Cada botón representa un lote de hasta 10 comprobantes con su contador de pendientes (`10 pend.`) o tilde verde (`✓`) cuando todos sus comprobantes ya fueron enviados.
-   * Al hacer clic en un lote, la tabla muestra únicamente los 10 comprobantes correspondientes a ese grupo.
-2. **Límite Estricto de 10 Seleccionados**:
-   * Para evitar errores en la subida, el sistema no permite marcar más de 10 comprobantes a la vez. Si intentas marcar un 11°, un aviso te recordará: *«Solo se pueden subir hasta 10 comprobantes a la página por vez»*.
-3. **Botón Rápido «⚡ Marcar 10 Pendientes»**:
-   * Un solo clic marca automáticamente los 10 comprobantes pendientes del lote activo o los siguientes 10 pendientes de la campaña.
-4. **Flujo Ágil y Avance Automático**:
-   * Al hacer clic en **Subir 10 Comprobantes (Lote X)**, se sube el grupo seleccionado. Al concluir la subida, el sistema avanza automáticamente y prepara los siguientes 10 pendientes para que puedas continuar sin demoras.
+1. **Barra de Lotes (`Lote 1`, `Lote 2`... `Ver Todos`)**: Muestra pendientes por lote o tilde verde (`✓`) si el lote está completo.
+2. **Límite Estricto de 10**: Impide marcar más de 10 archivos simultáneamente.
+3. **Botón `⚡ Marcar 10 Pendientes`**: Marca los siguientes 10 comprobantes listos para subir con un solo clic.
+4. **Avance Automático**: Al finalizar un lote, prepara el siguiente automáticamente.
 
 ---
 
-## 6. Auditoría y Verificación de Importes (Alerta en Rojo)
+## 7. Auditoría y Verificación de Importes (`⚠️ Importe`)
 
-El sistema incorpora un mecanismo de triple cotejo de importes para prevenir errores humanos o transferencias con montos discordantes:
+El sistema realiza un **triple cotejo de importes** para detectar errores de tipeo o discrepancias:
 
-### ¿Cuáles son los tres valores comparados?
-1. **Importe del Nombre**: El valor numérico tipeado en el nombre del archivo inmediatamente después del código de campaña (ej: en `C1026 100000 hilda cruz.jpeg`, el valor es `100000`).
-2. **Importe de Fila**: El importe asignado en la columna *Cliente / Importe*.
-3. **Importe del Comprobante (Documento)**: El monto exacto leído por OCR o análisis de texto dentro de la imagen o del PDF de la transferencia (ej: `$ 100.000,00`).
+1. **Importe del Nombre**: Número escrito en el nombre del archivo tras la campaña (ej. `100000` en `c1126 100000 hilda cruz.jpeg`).
+2. **Importe de Fila**: Valor mostrado en la columna *Cliente / Importe*.
+3. **Importe del Comprobante (OCR/PDF)**: Monto real leído dentro de la imagen o del PDF.
 
-### ¿Qué ocurre si alguno de los valores no coincide?
-* El **nombre del archivo se tiñe de color ROJO intenso**.
-* Se añade una insignia `⚠️ Importe`.
-* Al pasar el cursor sobre el nombre, un mensaje detalla exactamente la causa (ej: *«Discrepancia: El nombre dice $225650 pero el comprobante dice $225950»* o *«No se detectó importe legible en el comprobante»*).
-* Si todos los valores concuerdan, el nombre permanece en su color azul institucional normal.
+Si alguno no coincide (o no pudo leerse), el nombre del archivo se tiñe de **ROJO** con la insignia **`⚠️ Importe`** y al pasar el cursor detalla la diferencia exacta.
 
 ---
 
-## 7. Lectura de Banco Origen (`DESDE:`) y Cuenta Destino (`PARA:`)
+## 8. Lectura de Banco Origen (`DESDE:`) y Cuenta Destino (`PARA:`)
 
-Debajo del nombre de archivo, el sistema extrae automáticamente la procedencia y el destino:
-* **`DESDE:`**: Identifica la entidad desde la cual el cliente emitió la transferencia (ej: **Mercado Pago**, **Naranja X**, **Cuenta DNI**, **Banco Credicoop**, **Banco Nación**, **Santander**, **Galicia**, **BBVA**, **Personal Pay**, etc.).
-* **`PARA:`**: Muestra a nombre de quién se acreditó el pago. Todas las variantes de cuentas de la compañía (*"Perla Negra Srl"*, *"PERLA NEGRA SRL"*, *"Perla Negra Srl Cuenta Santander..."*, etc.) se unifican bajo la etiqueta clara y destacada **`Empresa`** en color verde institucional. Si un cliente transfirió a un tercero particular o a una cuenta no autorizada, aparecerá el nombre del receptor en lugar de `Empresa`, permitiendo advertir desvíos al instante.
-
----
-
-## 8. Subida de Comprobantes por Lotes
-
-1. Selecciona los comprobantes pendientes que deseas subir (o utiliza la casilla del encabezado para marcar todos).
-2. Haz clic en el botón principal: **Subir X Comprobantes Seleccionados**.
-3. Se desplegará una **Barra de Progreso en Vivo** indicando:
-   * Porcentaje completado.
-   * Número de comprobante procesándose (ej: *Subiendo comprobante 5 de 42...*).
-   * Nombre del archivo actual.
-4. Conforme se suben, su estado cambia automáticamente a <span style="display:inline-block; width:18px; height:18px; line-height:16px; border-radius:50%; text-align:center; font-weight:bold; background:#F0FDF4; color:#16A34A; border:1px solid #86EFAC; font-size:0.75rem;">E</span> (Enviado), su casilla se desactiva y el contador de faltantes disminuye en tiempo real.
-5. El sistema actualiza el registro local `registro_subidos.json`, impidiendo que se vuelvan a subir por duplicado en el futuro.
+* **`DESDE:`**: Identifica el banco o billetera emisora (**Mercado Pago**, **Cuenta DNI**, **Naranja X**, **Personal Pay**, **Banco Nación**, **Credicoop**, **Santander**, **Galicia**, **BBVA**, **Brubank**, **Ualá**, **Macro**, **Patagonia**, etc.).
+* **`PARA:`**: Unifica cualquier variante de la empresa (*Perla Negra SRL*, CUIT o CBU de Perla Negra) bajo la etiqueta verde **`Empresa`**. Si el dinero fue enviado a un tercero particular, muestra el nombre detectado y resalta la alerta **`⚠️ No Empresa`**.
 
 ---
 
 ## 9. Preguntas Frecuentes
 
 ### ¿Qué hago si un archivo dice "Pendiente de sincronizar"?
-Ocurre cuando Google Drive para Escritorio tiene el archivo en la nube pero aún no lo ha descargado a la unidad local (marcador de posición). Abre la carpeta en el Explorador de Windows o abre Google Drive para que termine de sincronizar el archivo.
+Ocurre cuando Google Drive para Escritorio todavía no descargó el archivo localmente. Abrí la carpeta en el Explorador de Windows para que Drive lo descargue y volvé a escanear.
 
-### ¿Puedo subir solo algunos comprobantes?
-Sí. Puedes desmarcar las casillas de los comprobantes que desees omitir y solo se enviarán los que tengan su casilla marcada.
+### ¿Si "elimino" un comprobante en la página Registrar, se borra para siempre?
+No. Solo se marca como **`Inactivo`** para preservar el historial completo de auditoría. Podés verlo filtrando por `Solo Inactivos` y reactivarlo con el botón **`↺`**.
 
-### ¿Puedo buscar por banco o por importe?
-Sí. El recuadro de filtro rápido permite buscar tanto por nombre de cliente, nombre de archivo, monto o banco (ej: escribir `"Credicoop"` o `"Naranja"` filtrará únicamente esos comprobantes).
+### ¿Puedo usar la versión vieja (`comprobantes_para_web`) y la nueva (`comprobantes_v2`) al mismo tiempo?
+Sí. La versión de producción funciona en el puerto **`8085`** sin tocar PostgreSQL, y `comprobantes_v2` funciona en el puerto **`8086`** con su propia base PostgreSQL.
+
+---
+
+## 10. Mapa Completo de Información de Comprobantes (por Origen)
+
+Para ordenar y auditar la información sin mezclar fuentes, **Comprobantes v2** separa los datos según su origen en **4 tablas puras de comprobantes** (más catálogos maestros y cruces automáticos):
+
+### 10.1 Registro Manual → Tabla `comprobantes_manuales`
+Información cargada por el operador en la página **Registrar**:
+* **Campaña**, **Fecha**, **Hora** (automática al guardar), **Nombre (Cliente)**, **Importe ($)**, **Destino** (`Empresa` / `Paola`), **Líder**, **Estado** (`activo` / `inactivo`), **Observaciones** y vínculo `id_compr_carpeta` si coincidió con un archivo.
+
+### 10.2 Carpeta + Nombre de Archivo → Tabla `comprobantes_carpeta`
+Información deducida exclusivamente de Google Drive por ubicación, nombre del archivo (`[C]nnAA <importe> <cliente>.<ext>`) y metadatos de disco:
+* **Campaña** (carpeta/prefijo), **Líder por subcarpeta**, **Nombre del cliente**, **Importe del nombre**, **Archivo / ruta relativa**, **Extensión**, **Tamaño en bytes**, **Fecha y hora del archivo en disco**.
+
+### 10.3 Lectura OCR / PDF → Tabla `comprobantes_ocr`
+Información "leída" del interior de la imagen o PDF (relación 1 a 1 con `comprobantes_carpeta`):
+* **Método** (`winrt_ocr` / `pdf_parse`), **Fecha y hora reales de la operación**, **Importe real impreso**, **Banco/Billetera de Origen (`DESDE:`)**, **Cuenta Destino (`PARA:`)**, **Emisor real (quien transfiere)**, **Código de referencia / operación**, **Texto crudo completo**, **Estado de lectura (`leido_ok`)** y **Observaciones de discrepancias**.
+
+### 10.4 Portal Externo Perla Negra → Tabla `comprobantes_portal`
+Información intercambiada con la API central de Perla Negra (Google Apps Script):
+* **Fuente** (`subida_local` desde *Cargar* o `consulta_portal` desde *Consultar*), **Campaña**, **DNI y Cliente**, **Fecha/Hora**, **Importe**, **Tipo**, **Destino**, **Nombre de archivo**, **URL remota**, **Código de referencia**, **Estado de envío** (`PENDIENTE` / `ENVIADO` / `FALLIDO`), **Usuario** y **Fecha de subida**.
+
+### 10.5 Datos Derivados (Cruces Automáticos) y Catálogos Maestros
+* **Cruces automáticos**: Coincidencia `comprobantes_manuales` ↔ `comprobantes_carpeta` + `comprobantes_ocr` (`⚠️ Sin Archivo`), triple cotejo de importes (`⚠️ Importe`), alerta `⚠️ No Empresa` y detección de duplicados.
+* **Catálogos maestros**: `clientes` (nombre, DNI, teléfono, nro_cliente), `lideres`, `destinos` y `usuarios`.
+
+### 10.6 Cuadro Resumen: Matriz Dato vs Origen
+
+| Dato | `comprobantes_manuales` | `comprobantes_carpeta` | `comprobantes_ocr` | `comprobantes_portal` | Cruce / Auditoría |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Campaña** | ✔ | ✔ | *(vía FK)* | ✔ | ✔ coteja |
+| **Fecha / Hora** | ✔ (carga) | ✔ (disco) | ✔ (ticket real) | ✔ | — |
+| **Cliente (Revendedor)** | ✔ (catálogo) | ✔ (archivo) | — | ✔ | ✔ coteja |
+| **Emisor real (quien paga)** | — | — | ✔ | — | ✔ avisa si difiere |
+| **Importe ($)** | ✔ | ✔ | ✔ | ✔ | ✔ triple cotejo |
+| **Banco / Billetera Origen** | — | — | ✔ | — | — |
+| **Destino (`Empresa` / otro)** | ✔ | — | ✔ | ✔ | ✔ coteja / alerta |
+| **Líder** | ✔ | ✔ (subcarpeta) | — | — | — |
+| **Código de Referencia** | — | — | ✔ | ✔ | ✔ duplicados |
+| **Archivo físico / Enlace** | FK `id_compr_carpeta` | ✔ (ruta local) | FK 1:1 | ✔ (URL remota) | ✔ `Sin Archivo` |
+| **Estado** | ✔ (`activo`/`inactivo`) | — | ✔ (`leido_ok`) | ✔ (`ENVIADO`, etc.) | — |
+| **Observaciones** | ✔ (manuales) | ✔ (archivo) | ✔ (discrepancias) | — | — |
+
+---
+
+## Actualización (Diciembre 2026)
+
+* **Ficha Completa en Cargar**: Al hacer clic sobre el nombre de un comprobante se abre un pop-up con todos sus datos (OCR, Drive, Portal, duplicados) y un desplegable para cambiar su **Destino (Para)**.
+* **Ficha Completa Editable en Registrar**: Al hacer clic sobre el nombre del cliente en *Comprobantes Registrados* se abre un pop-up donde se pueden modificar todos los campos del registro (`Campaña`, `Fecha`, `Líder`, `Nombre`, `Destino`, `Importe`, `Estado`, `Observaciones`).
+* **Carpetas de Campaña sin `C`**: Se soporta la nomenclatura `nnAA TOTAL` (ej. `1226 TOTAL`) además de las carpetas históricas `CnnAA TOTAL`.

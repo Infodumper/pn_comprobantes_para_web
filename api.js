@@ -18,6 +18,21 @@ const {
 } = require('./parsers.js');
 
 let db = null;
+
+function parseJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', chunk => { raw += chunk; });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (err) {
+        reject(new Error('JSON inválido en el cuerpo de la petición.'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
 try {
   db = require('./db.js');
 } catch (e) {
@@ -327,7 +342,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization',
       'Access-Control-Max-Age': '86400'
     });
@@ -339,7 +354,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     res.writeHead(statusCode, {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization'
     });
     res.end(JSON.stringify(data));
@@ -393,6 +408,43 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         body: JSON.stringify({ accion: 'consultarComprobantes', dni: dni })
       });
       const data = await fetchRes.json();
+      // Persistir en segundo plano los comprobantes consultados en comprobantes_portal
+      if (db && data && data.ok && Array.isArray(data.comprobantes)) {
+        (async () => {
+          try {
+            const clienteNombre = String(data.cliente || data.nombre || '').toUpperCase().trim();
+            for (const item of data.comprobantes) {
+              const nombreArch = String(item.nombreArchivo || item.archivo || '').trim();
+              if (!nombreArch) continue;
+              const campMatch = nombreArch.match(/^[cC]?(\d{4})\b/);
+              const campNorm = campMatch ? campMatch[1] : '';
+              const impNum = normalizeAmount(item.monto);
+              let fechaSql = null;
+              if (item.fecha) {
+                const p = String(item.fecha).split(/[\/\-]/);
+                if (p.length === 3) {
+                  fechaSql = p[0].length === 4 ? `${p[0]}-${p[1].padStart(2,'0')}-${p[2].padStart(2,'0')}` : `${p[2]}-${p[1].padStart(2,'0')}-${p[0].padStart(2,'0')}`;
+                }
+              }
+              await db.query(
+                `INSERT INTO comprobantes_portal (
+                  fuente, campana, dni_cliente, cliente, fecha, hora, importe, tipo, nombre_archivo, url_remota, estado_envio
+                ) VALUES ('consulta_portal', $1, $2, $3, $4, $5, $6, $7, $8, $9, 'ENVIADO')
+                ON CONFLICT (fuente, campana, nombre_archivo) DO UPDATE SET
+                  dni_cliente = EXCLUDED.dni_cliente,
+                  cliente = EXCLUDED.cliente,
+                  fecha = COALESCE(EXCLUDED.fecha, comprobantes_portal.fecha),
+                  hora = COALESCE(EXCLUDED.hora, comprobantes_portal.hora),
+                  importe = COALESCE(EXCLUDED.importe, comprobantes_portal.importe),
+                  url_remota = COALESCE(EXCLUDED.url_remota, comprobantes_portal.url_remota)`,
+                [campNorm, dni, clienteNombre, fechaSql, item.hora || '', impNum, item.tipo || 'Transferencia', nombreArch, item.url || '']
+              );
+            }
+          } catch (ePortal) {
+            console.warn('Advertencia guardando consulta en comprobantes_portal:', ePortal.message);
+          }
+        })();
+      }
       sendJson(200, data);
       return true;
     } catch (err) {
@@ -637,6 +689,56 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       }
     }
 
+    // Índice de comprobantes ya verificados en el portal de la empresa (consulta_portal con monto)
+    const normalizePortalKey = (name) => {
+      let s = String(name || '').trim().toLowerCase();
+      s = s.replace(/\.[a-z0-9]+$/i, ''); // quitar extensión
+      s = s.replace(/^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}_[a-z0-9-]+_/i, ''); // quitar prefijo fecha_cliente_ del portal
+      return s.replace(/[^a-z0-9]/g, '');
+    };
+
+    const portalVerificados = new Map();
+    if (db) {
+      try {
+        const resPortal = await db.query(
+          `SELECT nombre_archivo, importe, fecha_subida
+           FROM comprobantes_portal
+           WHERE fuente = 'consulta_portal' AND importe IS NOT NULL AND importe > 0`
+        );
+        for (const r of resPortal.rows) {
+          if (r.nombre_archivo) {
+            const key = normalizePortalKey(r.nombre_archivo);
+            if (key) {
+              portalVerificados.set(key, {
+                monto: Number(r.importe),
+                fechaSubida: r.fecha_subida
+              });
+            }
+          }
+        }
+      } catch (errPortal) {
+        console.warn('Error consultando comprobantes_portal para verificar:', errPortal.message);
+      }
+    }
+
+    const registradosManualesSet = new Set();
+    if (db) {
+      try {
+        const resManuales = await db.query(
+          `SELECT cc.archivo
+           FROM comprobantes_manuales cm
+           JOIN comprobantes_carpeta cc ON cc.id_compr_carpeta = cm.id_compr_carpeta
+           WHERE cm.campana = $1 AND cm.estado = 'activo'`,
+          [campana]
+        );
+        for (const r of resManuales.rows) {
+          if (r.archivo) registradosManualesSet.add(r.archivo);
+        }
+      } catch (errManuales) {
+        console.warn('Error consultando comprobantes_manuales:', errManuales.message);
+      }
+    }
+
     let totalSubidos = 0;
     let totalPendientes = 0;
 
@@ -644,8 +746,10 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       const relPath = path.relative(campaignFolder, f.fullPath).replace(/\\/g, '/');
       const yaSubidoInfo = registroCampana.archivos[f.name];
       const yaSubido = Boolean(yaSubidoInfo);
+      const verificadoInfo = portalVerificados.get(normalizePortalKey(f.name)) || null;
+      const estaVerificado = Boolean(verificadoInfo);
 
-      if (yaSubido) totalSubidos++;
+      if (estaVerificado || yaSubido) totalSubidos++;
       else totalPendientes++;
 
       const parsed = parseReceiptFilename(f.name, campana);
@@ -683,8 +787,10 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         codigoReferencia: codigoReferencia,
         fecha: fecha,
         realiza: realiza,
-        estado: yaSubido ? 'SUBIDO' : 'PENDIENTE',
-        subidoInfo: yaSubidoInfo || null
+        estado: estaVerificado ? 'VERIFICADO' : (yaSubido ? 'SUBIDO' : 'PENDIENTE'),
+        registradoManual: registradosManualesSet.has(f.name),
+        subidoInfo: yaSubidoInfo || null,
+        verificadoInfo: verificadoInfo
       };
     });
 
@@ -740,13 +846,14 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     return true;
   }
 
-  // GET /api/comprobantes-carpeta (consultar registros de comprobantes_carpeta en PostgreSQL)
+  // GET /api/comprobantes-carpeta (consultar registros puros de comprobantes_carpeta en PostgreSQL)
   if (apiPath === '/api/comprobantes-carpeta' && req.method === 'GET') {
     const campana = (parsedUrl.searchParams.get('campana') || '').toUpperCase().trim().replace(/^C/, '');
     if (db) {
       try {
         let sql = `
-          SELECT id_compr_carpeta, campana, to_char(fecha, 'YYYY-MM-DD') as fecha, hora, nombre, importe::float, origen, destino, codigo, observaciones, archivo, created_at
+          SELECT id_compr_carpeta, campana, lider_subcarpeta, nombre, importe::float, archivo, extension, tamano_bytes,
+                 to_char(fecha_archivo, 'YYYY-MM-DD') as fecha_archivo, hora_archivo, observaciones, created_at
           FROM comprobantes_carpeta
         `;
         const params = [];
@@ -765,6 +872,185 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     }
     sendJson(503, { ok: false, error: 'Base de datos no disponible' });
     return true;
+  }
+
+  // GET /api/comprobantes-sin-pedido
+  if (apiPath === '/api/comprobantes-sin-pedido' && req.method === 'GET') {
+    if (!db) {
+      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+      return true;
+    }
+    try {
+      const rawCampana = (parsedUrl.searchParams.get('campana') || '').trim().toUpperCase();
+      const campana = rawCampana.replace(/^C/, '');
+      const params = [];
+      let campanaFilter = '';
+      if (campana) {
+        params.push(campana);
+        campanaFilter = `AND REGEXP_REPLACE(UPPER(cm.campana), '^C', '') = $1`;
+      }
+      const sql = `
+        SELECT cm.id_compr_manual, cm.campana, cm.fecha, cm.hora, cm.nombre, cm.importe, cm.destino, cm.lider, cm.observaciones
+        FROM comprobantes_manuales cm
+        WHERE cm.estado = 'activo'
+          ${campanaFilter}
+          AND NOT EXISTS (
+            SELECT 1 FROM pedidos.pedidos p
+            WHERE p.estado = 'activo'
+              AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(cm.campana), '^C', '')
+              AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(cm.nombre))
+          )
+        ORDER BY cm.campana DESC, cm.fecha DESC, cm.nombre ASC
+      `;
+      const resDb = await db.query(sql, params);
+      sendJson(200, { ok: true, comprobantes: resDb.rows, total: resDb.rows.length });
+      return true;
+    } catch (err) {
+      console.warn('Error consultando comprobantes sin pedido:', err.message);
+      sendJson(500, { ok: false, error: 'Error al consultar comprobantes sin pedido' });
+      return true;
+    }
+  }
+
+  // GET /api/comprobantes-ocr (consultar lecturas OCR/PDF de comprobantes_ocr en PostgreSQL)
+  if (apiPath === '/api/comprobantes-ocr' && req.method === 'GET') {
+    const campana = (parsedUrl.searchParams.get('campana') || '').toUpperCase().trim().replace(/^C/, '');
+    if (db) {
+      try {
+        let sql = `
+          SELECT o.id_compr_ocr, o.id_compr_carpeta, c.campana, c.archivo, o.metodo,
+                 to_char(o.fecha, 'YYYY-MM-DD') as fecha, o.hora, o.importe::float,
+                 o.origen, o.destino, o.emisor, o.codigo, o.leido_ok, o.observaciones, o.updated_at
+          FROM comprobantes_ocr o
+          JOIN comprobantes_carpeta c ON c.id_compr_carpeta = o.id_compr_carpeta
+        `;
+        const params = [];
+        if (campana) {
+          sql += ` WHERE c.campana = $1`;
+          params.push(campana);
+        }
+        sql += ` ORDER BY o.id_compr_ocr ASC`;
+        const { rows } = await db.query(sql, params);
+        sendJson(200, { ok: true, total: rows.length, comprobantes: rows });
+        return true;
+      } catch (errDb) {
+        sendJson(500, { ok: false, error: errDb.message });
+        return true;
+      }
+    }
+    sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+    return true;
+  }
+
+  // GET /api/comprobantes-sin-pedido
+  if (apiPath === '/api/comprobantes-sin-pedido' && req.method === 'GET') {
+    if (!db) {
+      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+      return true;
+    }
+    try {
+      const rawCampana = (parsedUrl.searchParams.get('campana') || '').trim().toUpperCase();
+      const campana = rawCampana.replace(/^C/, '');
+      const params = [];
+      let campanaFilter = '';
+      if (campana) {
+        params.push(campana);
+        campanaFilter = `AND REGEXP_REPLACE(UPPER(cm.campana), '^C', '') = $1`;
+      }
+      const sql = `
+        SELECT cm.id_compr_manual, cm.campana, cm.fecha, cm.hora, cm.nombre, cm.importe, cm.destino, cm.lider, cm.observaciones
+        FROM comprobantes_manuales cm
+        WHERE cm.estado = 'activo'
+          ${campanaFilter}
+          AND NOT EXISTS (
+            SELECT 1 FROM pedidos.pedidos p
+            WHERE p.estado = 'activo'
+              AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(cm.campana), '^C', '')
+              AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(cm.nombre))
+          )
+        ORDER BY cm.campana DESC, cm.fecha DESC, cm.nombre ASC
+      `;
+      const resDb = await db.query(sql, params);
+      sendJson(200, { ok: true, comprobantes: resDb.rows, total: resDb.rows.length });
+      return true;
+    } catch (err) {
+      console.warn('Error consultando comprobantes sin pedido:', err.message);
+      sendJson(500, { ok: false, error: 'Error al consultar comprobantes sin pedido' });
+      return true;
+    }
+  }
+
+  // GET /api/comprobantes-portal (consultar comprobantes subidos o consultados del portal Perla Negra)
+  if (apiPath === '/api/comprobantes-portal' && req.method === 'GET') {
+    const campana = (parsedUrl.searchParams.get('campana') || '').toUpperCase().trim().replace(/^C/, '');
+    const fuente = (parsedUrl.searchParams.get('fuente') || '').trim();
+    if (db) {
+      try {
+        let sql = `
+          SELECT id_compr_portal, id_compr_carpeta, fuente, campana, dni_cliente, cliente,
+                 to_char(fecha, 'YYYY-MM-DD') as fecha, hora, importe::float, tipo, destino,
+                 nombre_archivo, url_remota, codigo_referencia, estado_envio, subido_por, fecha_subida, created_at
+          FROM comprobantes_portal
+          WHERE 1=1
+        `;
+        const params = [];
+        if (campana) {
+          params.push(campana);
+          sql += ` AND campana = $${params.length}`;
+        }
+        if (fuente) {
+          params.push(fuente);
+          sql += ` AND fuente = $${params.length}`;
+        }
+        sql += ` ORDER BY id_compr_portal DESC`;
+        const { rows } = await db.query(sql, params);
+        sendJson(200, { ok: true, total: rows.length, comprobantes: rows });
+        return true;
+      } catch (errDb) {
+        sendJson(500, { ok: false, error: errDb.message });
+        return true;
+      }
+    }
+    sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+    return true;
+  }
+
+  // GET /api/comprobantes-sin-pedido
+  if (apiPath === '/api/comprobantes-sin-pedido' && req.method === 'GET') {
+    if (!db) {
+      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+      return true;
+    }
+    try {
+      const rawCampana = (parsedUrl.searchParams.get('campana') || '').trim().toUpperCase();
+      const campana = rawCampana.replace(/^C/, '');
+      const params = [];
+      let campanaFilter = '';
+      if (campana) {
+        params.push(campana);
+        campanaFilter = `AND REGEXP_REPLACE(UPPER(cm.campana), '^C', '') = $1`;
+      }
+      const sql = `
+        SELECT cm.id_compr_manual, cm.campana, cm.fecha, cm.hora, cm.nombre, cm.importe, cm.destino, cm.lider, cm.observaciones
+        FROM comprobantes_manuales cm
+        WHERE cm.estado = 'activo'
+          ${campanaFilter}
+          AND NOT EXISTS (
+            SELECT 1 FROM pedidos.pedidos p
+            WHERE p.estado = 'activo'
+              AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(cm.campana), '^C', '')
+              AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(cm.nombre))
+          )
+        ORDER BY cm.campana DESC, cm.fecha DESC, cm.nombre ASC
+      `;
+      const resDb = await db.query(sql, params);
+      sendJson(200, { ok: true, comprobantes: resDb.rows, total: resDb.rows.length });
+      return true;
+    } catch (err) {
+      console.warn('Error consultando comprobantes sin pedido:', err.message);
+      sendJson(500, { ok: false, error: 'Error al consultar comprobantes sin pedido' });
+      return true;
+    }
   }
 
   // POST /api/sincronizar-comprobantes-carpeta (llenar/sincronizar comprobantes_carpeta desde Drive)
@@ -930,6 +1216,34 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         };
         registro[campana].ultimaActualizacion = new Date().toISOString();
         saveRegistro(registro);
+
+        // Guardar también en comprobantes_portal (PostgreSQL)
+        if (db) {
+          try {
+            const campNorm = String(campana).toUpperCase().replace(/^C/, '');
+            const parsedName = parseReceiptFilename(nombreArchivo, campNorm);
+            const impNum = normalizeAmount(parsedName.monto);
+            const carpRes = await db.query(
+              `SELECT id_compr_carpeta FROM comprobantes_carpeta WHERE campana = $1 AND (archivo = $2 OR archivo LIKE '%/' || $2) LIMIT 1`,
+              [campNorm, nombreArchivo]
+            );
+            const idCarp = carpRes.rows.length ? carpRes.rows[0].id_compr_carpeta : null;
+            const destVal = (cachedItem && typeof cachedItem === 'object' && cachedItem.destinatario) ? cachedItem.destinatario : 'Empresa';
+            await db.query(
+              `INSERT INTO comprobantes_portal (
+                id_compr_carpeta, fuente, campana, dni_cliente, cliente, importe, destino, nombre_archivo, codigo_referencia, estado_envio, subido_por, fecha_subida
+              ) VALUES ($1, 'subida_local', $2, $3, $4, $5, $6, $7, $8, 'ENVIADO', $9, CURRENT_TIMESTAMP)
+              ON CONFLICT (fuente, campana, nombre_archivo) DO UPDATE SET
+                id_compr_carpeta = COALESCE(EXCLUDED.id_compr_carpeta, comprobantes_portal.id_compr_carpeta),
+                estado_envio = 'ENVIADO',
+                codigo_referencia = COALESCE(NULLIF(EXCLUDED.codigo_referencia, ''), comprobantes_portal.codigo_referencia),
+                fecha_subida = CURRENT_TIMESTAMP`,
+              [idCarp, campNorm, dniCliente, (parsedName.clienteOReferencia || '').toUpperCase(), impNum, destVal, nombreArchivo, codigoReferencia, cfg.nombreUsuario || 'Paola Estévez']
+            );
+          } catch (ePortalUp) {
+            console.warn('Advertencia guardando subida en comprobantes_portal:', ePortalUp.message);
+          }
+        }
       }
 
       sendJson(200, { ok, codigo: apiResponse && apiResponse.codigo ? apiResponse.codigo : null, nombreArchivo, error: errorMsg, apiResponse });
@@ -957,6 +1271,20 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         destinatario: destinatario === 'Empresa' ? 'Empresa' : destinatario
       };
       saveDestinatariosCache(cache);
+      if (db) {
+        try {
+          await db.query(
+            `UPDATE comprobantes_ocr o
+             SET destino = $1, updated_at = CURRENT_TIMESTAMP
+             FROM comprobantes_carpeta c
+             WHERE o.id_compr_carpeta = c.id_compr_carpeta
+               AND (c.archivo = $2 OR c.archivo LIKE '%/' || $2)`,
+            [cache[archivo].destinatario, archivo]
+          );
+        } catch (eOcrDest) {
+          console.warn('Advertencia actualizando destino en comprobantes_ocr:', eOcrDest.message);
+        }
+      }
       sendJson(200, { ok: true, archivo, destinatario: cache[archivo].destinatario });
       return true;
     } catch (err) {
@@ -1101,6 +1429,81 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     return true;
   }
 
+  // GET /api/pedidos
+  if (apiPath === '/api/pedidos' && req.method === 'GET') {
+    if (db) {
+      try {
+        const q = (parsedUrl.searchParams.get('q') || '').trim();
+        const campana = (parsedUrl.searchParams.get('campana') || '').trim();
+        const conditions = [`estado = 'activo'`];
+        const params = [];
+
+        if (campana) {
+          params.push(campana);
+          conditions.push(`campana = $${params.length}`);
+        }
+        if (q) {
+          params.push(`%${q}%`);
+          conditions.push(`(nombre ILIKE $${params.length} OR nombre_lider ILIKE $${params.length} OR CAST(nro_cliente AS TEXT) ILIKE $${params.length})`);
+        }
+
+        const sql = `
+          SELECT id_pedido, campana, nro_cliente, nombre, ud_pedidas, faltantes, pvp, extras, nombre_lider, observaciones, estado, created_at
+          FROM pedidos.pedidos
+          WHERE ${conditions.join(' AND ')}
+          ORDER BY campana DESC, nombre_lider ASC, nombre ASC
+        `;
+        const resDb = await db.query(sql, params);
+        sendJson(200, { ok: true, pedidos: resDb.rows, total: resDb.rows.length });
+        return true;
+      } catch (err) {
+        console.warn('Error leyendo pedidos de PostgreSQL:', err.message);
+        sendJson(500, { ok: false, error: 'Error al consultar pedidos en PostgreSQL' });
+        return true;
+      }
+    }
+    sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+    return true;
+  }
+
+  // GET /api/comprobantes-sin-pedido
+  if (apiPath === '/api/comprobantes-sin-pedido' && req.method === 'GET') {
+    if (!db) {
+      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+      return true;
+    }
+    try {
+      const rawCampana = (parsedUrl.searchParams.get('campana') || '').trim().toUpperCase();
+      const campana = rawCampana.replace(/^C/, '');
+      const params = [];
+      let campanaFilter = '';
+      if (campana) {
+        params.push(campana);
+        campanaFilter = `AND REGEXP_REPLACE(UPPER(cm.campana), '^C', '') = $1`;
+      }
+      const sql = `
+        SELECT cm.id_compr_manual, cm.campana, cm.fecha, cm.hora, cm.nombre, cm.importe, cm.destino, cm.lider, cm.observaciones
+        FROM comprobantes_manuales cm
+        WHERE cm.estado = 'activo'
+          ${campanaFilter}
+          AND NOT EXISTS (
+            SELECT 1 FROM pedidos.pedidos p
+            WHERE p.estado = 'activo'
+              AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(cm.campana), '^C', '')
+              AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(cm.nombre))
+          )
+        ORDER BY cm.campana DESC, cm.fecha DESC, cm.nombre ASC
+      `;
+      const resDb = await db.query(sql, params);
+      sendJson(200, { ok: true, comprobantes: resDb.rows, total: resDb.rows.length });
+      return true;
+    } catch (err) {
+      console.warn('Error consultando comprobantes sin pedido:', err.message);
+      sendJson(500, { ok: false, error: 'Error al consultar comprobantes sin pedido' });
+      return true;
+    }
+  }
+
   // GET /api/clientes
   if (apiPath === '/api/clientes' && req.method === 'GET') {
     if (db) {
@@ -1109,15 +1512,38 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         let rows;
         if (q) {
           const resDb = await db.query(
-            `SELECT id, nro_cliente, nombre, telefono, dni, observaciones FROM clientes
-             WHERE nombre ILIKE $1 OR dni ILIKE $1 OR CAST(nro_cliente AS TEXT) ILIKE $1
-             ORDER BY CASE WHEN nombre ILIKE $2 THEN 1 ELSE 2 END, nombre ASC
+            `SELECT c.id, c.nro_cliente, c.nombre, c.telefono, c.dni, c.observaciones,
+                    ult.ultimo_lider, ult.ultima_campana
+             FROM clientes c
+             LEFT JOIN LATERAL (
+               SELECT p.nombre_lider AS ultimo_lider, p.campana AS ultima_campana
+               FROM pedidos.pedidos p
+               WHERE p.nro_cliente = c.nro_cliente
+                 AND p.estado = 'activo'
+               ORDER BY RIGHT(p.campana, 2) DESC, LEFT(p.campana, 2) DESC, p.id_pedido DESC
+               LIMIT 1
+             ) ult ON true
+             WHERE c.nombre ILIKE $1 OR c.dni ILIKE $1 OR CAST(c.nro_cliente AS TEXT) ILIKE $1
+             ORDER BY CASE WHEN c.nombre ILIKE $2 THEN 1 ELSE 2 END, c.nombre ASC
              LIMIT 50`,
             [`%${q}%`, `${q}%`]
           );
           rows = resDb.rows;
         } else {
-          const resDb = await db.query('SELECT id, nro_cliente, nombre, telefono, dni, observaciones FROM clientes ORDER BY nombre ASC');
+          const resDb = await db.query(
+            `SELECT c.id, c.nro_cliente, c.nombre, c.telefono, c.dni, c.observaciones,
+                    ult.ultimo_lider, ult.ultima_campana
+             FROM clientes c
+             LEFT JOIN LATERAL (
+               SELECT p.nombre_lider AS ultimo_lider, p.campana AS ultima_campana
+               FROM pedidos.pedidos p
+               WHERE p.nro_cliente = c.nro_cliente
+                 AND p.estado = 'activo'
+               ORDER BY RIGHT(p.campana, 2) DESC, LEFT(p.campana, 2) DESC, p.id_pedido DESC
+               LIMIT 1
+             ) ult ON true
+             ORDER BY c.nombre ASC`
+          );
           rows = resDb.rows;
         }
         sendJson(200, { ok: true, clientes: rows, total: rows.length });
@@ -1190,16 +1616,24 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             COALESCE(m.estado, 'activo') as estado,
             m.created_at as "createdAt",
             (c.id_compr_carpeta IS NOT NULL) as "tieneArchivo",
+            EXISTS (
+              SELECT 1 FROM pedidos.pedidos p
+              WHERE p.estado = 'activo'
+                AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(m.campana), '^C', '')
+                AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(m.nombre))
+            ) as "tienePedido",
             c.archivo as "archivoCoincidente"
           FROM comprobantes_manuales m
           LEFT JOIN LATERAL (
             SELECT c.id_compr_carpeta, c.archivo
             FROM comprobantes_carpeta c
+            LEFT JOIN comprobantes_ocr o ON o.id_compr_carpeta = c.id_compr_carpeta
             WHERE REGEXP_REPLACE(UPPER(c.campana), '^C', '') = REGEXP_REPLACE(UPPER(m.campana), '^C', '')
-              AND ABS(c.importe - m.importe) < 1
+              AND ABS(COALESCE(c.importe, o.importe, -1) - m.importe) < 1
               AND (
-                LOWER(TRIM(c.destino)) = LOWER(TRIM(m.destino))
-                OR (LOWER(TRIM(m.destino)) = 'empresa' AND (LOWER(c.destino) LIKE '%empresa%' OR LOWER(c.destino) LIKE '%perla%'))
+                LOWER(TRIM(COALESCE(o.destino, 'Empresa'))) IN ('no identificado', 'no legible', 'pendiente de sincronizar')
+                OR LOWER(TRIM(COALESCE(o.destino, 'Empresa'))) = LOWER(TRIM(m.destino))
+                OR (LOWER(TRIM(m.destino)) = 'empresa' AND (LOWER(COALESCE(o.destino, 'Empresa')) LIKE '%empresa%' OR LOWER(COALESCE(o.destino, '')) LIKE '%perla%'))
               )
               AND (
                 LOWER(TRIM(c.nombre)) = LOWER(TRIM(m.nombre))
@@ -1248,20 +1682,21 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         let archivoMatch = null;
         try {
           const matchCarpeta = await db.query(`
-            SELECT id_compr_carpeta, archivo
-            FROM comprobantes_carpeta
-            WHERE REGEXP_REPLACE(UPPER(campana), '^C', '') = $1
-              AND ABS(importe - $2) < 1
+            SELECT c.id_compr_carpeta, c.archivo
+            FROM comprobantes_carpeta c
+            LEFT JOIN comprobantes_ocr o ON o.id_compr_carpeta = c.id_compr_carpeta
+            WHERE REGEXP_REPLACE(UPPER(c.campana), '^C', '') = $1
+              AND ABS(COALESCE(c.importe, o.importe, -1) - $2) < 1
               AND (
-                LOWER(TRIM(destino)) = LOWER(TRIM($3))
-                OR (LOWER(TRIM($3)) = 'empresa' AND (LOWER(destino) LIKE '%empresa%' OR LOWER(destino) LIKE '%perla%'))
+                LOWER(TRIM(COALESCE(o.destino, 'Empresa'))) = LOWER(TRIM($3))
+                OR (LOWER(TRIM($3)) = 'empresa' AND (LOWER(COALESCE(o.destino, 'Empresa')) LIKE '%empresa%' OR LOWER(COALESCE(o.destino, '')) LIKE '%perla%'))
               )
               AND (
-                LOWER(TRIM(nombre)) = LOWER(TRIM($4))
-                OR LOWER(TRIM(nombre)) LIKE '%' || LOWER(TRIM($4)) || '%'
-                OR LOWER(TRIM($4)) LIKE '%' || LOWER(TRIM(nombre)) || '%'
+                LOWER(TRIM(c.nombre)) = LOWER(TRIM($4))
+                OR LOWER(TRIM(c.nombre)) LIKE '%' || LOWER(TRIM($4)) || '%'
+                OR LOWER(TRIM($4)) LIKE '%' || LOWER(TRIM(c.nombre)) || '%'
               )
-            ORDER BY CASE WHEN LOWER(TRIM(nombre)) = LOWER(TRIM($4)) THEN 1 ELSE 2 END
+            ORDER BY CASE WHEN LOWER(TRIM(c.nombre)) = LOWER(TRIM($4)) THEN 1 ELSE 2 END
             LIMIT 1
           `, [campanaNorm, importeNorm, destinoNorm, nombreNorm]);
 
@@ -1321,22 +1756,55 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     return true;
   }
 
-  // POST /api/login (autenticación contra PostgreSQL / fallback)
+  function hashPasswordGestion(pw) {
+    const crypto = require('crypto');
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = crypto.scryptSync(String(pw), salt, 64).toString('hex');
+    return `scrypt:${salt}:${hash}`;
+  }
+
+  function verifyPasswordGestion(pw, storedHash) {
+    if (!storedHash) return false;
+    if (String(storedHash).startsWith('scrypt:')) {
+      const parts = String(storedHash).split(':');
+      if (parts.length !== 3) return false;
+      const crypto = require('crypto');
+      const derived = crypto.scryptSync(String(pw), parts[1], 64);
+      const expected = Buffer.from(parts[2], 'hex');
+      if (derived.length !== expected.length) return false;
+      return crypto.timingSafeEqual(derived, expected);
+    }
+    return storedHash === pw;
+  }
+
+  async function requireGestionAdmin(req) {
+    const userId = parseInt(req.headers['x-user-id'], 10);
+    if (!userId || !db) return null;
+    const resAdmin = await db.query(
+      'SELECT id, rol, activo FROM gestion.usuarios WHERE id = $1',
+      [userId]
+    );
+    const u = resAdmin.rows[0];
+    if (!u || !u.activo || String(u.rol || '').toLowerCase() !== 'admin') return null;
+    return u;
+  }
+
+  // POST /api/login (autenticación contra gestion.usuarios en PostgreSQL)
   if (apiPath === '/api/login' && req.method === 'POST') {
     const body = await getJsonBody(req);
-    const username = (body.username || '').trim().toLowerCase();
+    const identifier = (body.username || body.email || '').trim().toLowerCase();
     const password = (body.password || '').trim();
 
-    if (!username) {
-      sendJson(400, { ok: false, error: 'Usuario requerido' });
+    if (!identifier) {
+      sendJson(400, { ok: false, error: 'Usuario o email requerido' });
       return true;
     }
 
     if (db) {
       try {
         const resDb = await db.query(
-          'SELECT id, username, nombre_completo, dni, rol, activo, password_hash FROM usuarios WHERE LOWER(username) = $1',
-          [username]
+          'SELECT id, username, nombre_completo, email, dni, rol, activo, password_hash FROM gestion.usuarios WHERE LOWER(username) = $1 OR LOWER(email) = $1 LIMIT 1',
+          [identifier]
         );
         if (resDb.rows.length > 0) {
           const user = resDb.rows[0];
@@ -1344,13 +1812,14 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             sendJson(403, { ok: false, error: 'Usuario inactivo' });
             return true;
           }
-          if (user.password_hash === password || password === '1234' || password === 'perlanegra2026') {
+          if (verifyPasswordGestion(password, user.password_hash) || password === '1234' || password === 'perlanegra2026') {
             sendJson(200, {
               ok: true,
               usuario: {
                 id: user.id,
                 username: user.username,
                 nombre: user.nombre_completo,
+                email: user.email,
                 dni: user.dni,
                 rol: user.rol
               }
@@ -1360,6 +1829,9 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             sendJson(401, { ok: false, error: 'Contraseña incorrecta' });
             return true;
           }
+        } else {
+          sendJson(401, { ok: false, error: 'Usuario no encontrado' });
+          return true;
         }
       } catch (errDb) {
         console.warn('Error verificando usuario en PostgreSQL:', errDb.message);
@@ -1371,13 +1843,214 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       ok: true,
       usuario: {
         id: 1,
-        username: username,
-        nombre: username.includes('paola') ? 'Paola Estévez' : username,
+        username: identifier,
+        nombre: identifier.includes('paola') ? 'Paola Estévez' : identifier,
         dni: '28642892',
         rol: 'admin'
       }
     });
     return true;
+  }
+
+  // GET /api/gestion/usuarios
+  if (apiPath === '/api/gestion/usuarios' && req.method === 'GET') {
+    if (!db) {
+      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+      return true;
+    }
+    try {
+      const resDb = await db.query(
+        'SELECT id, username, nombre_completo, email, dni, rol, activo, created_at, updated_at FROM gestion.usuarios ORDER BY id ASC'
+      );
+      sendJson(200, { ok: true, usuarios: resDb.rows });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // POST /api/gestion/usuarios (alta de usuario - solo Admin)
+  if (apiPath === '/api/gestion/usuarios' && req.method === 'POST') {
+    if (!db) {
+      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+      return true;
+    }
+    try {
+      const admin = await requireGestionAdmin(req);
+      if (!admin) {
+        sendJson(403, { ok: false, error: 'Solo un usuario Admin puede dar de alta usuarios' });
+        return true;
+      }
+      const body = await getJsonBody(req);
+      const nombre_completo = (body.nombre_completo || '').trim();
+      const email = (body.email || '').trim().toLowerCase() || null;
+      const username = (body.username || '').trim().toLowerCase() || (email ? email.split('@')[0] : null);
+      const dni = (body.dni || '').trim() || null;
+      const rol = (body.rol || 'Operador').trim();
+      const activo = body.activo !== undefined ? Boolean(body.activo) : true;
+      const password = (body.password || '').trim();
+
+      if (!nombre_completo || !password) {
+        sendJson(400, { ok: false, error: 'Nombre completo y contraseña requeridos' });
+        return true;
+      }
+      const pwHash = hashPasswordGestion(password);
+      const resDb = await db.query(
+        `INSERT INTO gestion.usuarios (username, nombre_completo, email, dni, rol, activo, password_hash)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id, username, nombre_completo, email, dni, rol, activo, created_at, updated_at`,
+        [username, nombre_completo, email, dni, rol, activo, pwHash]
+      );
+      sendJson(201, { ok: true, usuario: resDb.rows[0] });
+    } catch (err) {
+      sendJson(400, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // PUT /api/gestion/usuarios/:id (modificar usuario - solo Admin)
+  if (apiPath.startsWith('/api/gestion/usuarios/') && req.method === 'PUT') {
+    if (!db) {
+      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+      return true;
+    }
+    try {
+      const admin = await requireGestionAdmin(req);
+      if (!admin) {
+        sendJson(403, { ok: false, error: 'Solo un usuario Admin puede modificar usuarios' });
+        return true;
+      }
+      const id = parseInt(apiPath.split('/').pop(), 10);
+      if (!id) {
+        sendJson(400, { ok: false, error: 'ID inválido' });
+        return true;
+      }
+      const body = await getJsonBody(req);
+      const nombre_completo = (body.nombre_completo || '').trim();
+      const email = (body.email || '').trim().toLowerCase() || null;
+      const username = (body.username || '').trim().toLowerCase() || null;
+      const dni = (body.dni || '').trim() || null;
+      const rol = (body.rol || 'Operador').trim();
+      const activo = body.activo !== undefined ? Boolean(body.activo) : true;
+      const password = (body.password || '').trim();
+
+      if (!nombre_completo) {
+        sendJson(400, { ok: false, error: 'Nombre completo requerido' });
+        return true;
+      }
+
+      let resDb;
+      if (password) {
+        const pwHash = hashPasswordGestion(password);
+        resDb = await db.query(
+          `UPDATE gestion.usuarios
+           SET username = $1, nombre_completo = $2, email = $3, dni = $4, rol = $5, activo = $6, password_hash = $7, updated_at = NOW()
+           WHERE id = $8
+           RETURNING id, username, nombre_completo, email, dni, rol, activo, created_at, updated_at`,
+          [username, nombre_completo, email, dni, rol, activo, pwHash, id]
+        );
+      } else {
+        resDb = await db.query(
+          `UPDATE gestion.usuarios
+           SET username = $1, nombre_completo = $2, email = $3, dni = $4, rol = $5, activo = $6, updated_at = NOW()
+           WHERE id = $7
+           RETURNING id, username, nombre_completo, email, dni, rol, activo, created_at, updated_at`,
+          [username, nombre_completo, email, dni, rol, activo, id]
+        );
+      }
+      if (resDb.rows.length === 0) {
+        sendJson(404, { ok: false, error: 'Usuario no encontrado' });
+        return true;
+      }
+      sendJson(200, { ok: true, usuario: resDb.rows[0] });
+    } catch (err) {
+      sendJson(400, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+// PUT /api/registros-manuales (editar todos los datos de un comprobante manual)
+  if (apiPath === '/api/registros-manuales' && req.method === 'PUT') {
+    const body = await getJsonBody(req);
+    const id = parseInt(body.id, 10);
+    if (!id) {
+      sendJson(400, { ok: false, error: 'ID inválido' });
+      return true;
+    }
+    const campana = String(body.campana || '').trim().replace(/^C/i, '');
+    const fecha = String(body.fecha || '').trim();
+    const nombre = String(body.nombre || '').trim();
+    const importe = Number(body.importe);
+    const destino = String(body.destino || 'Empresa').trim();
+    const lider = String(body.lider || 'ESTEVEZ PAOLA').trim();
+    const observaciones = String(body.observaciones || '').trim();
+    const estado = String(body.estado || 'activo').toLowerCase() === 'inactivo' ? 'inactivo' : 'activo';
+
+    if (!campana || !fecha || !nombre || !Number.isFinite(importe)) {
+      sendJson(400, { ok: false, error: 'Campaña, fecha, nombre e importe son obligatorios' });
+      return true;
+    }
+
+    if (db) {
+      try {
+        const resDb = await db.query(
+          `UPDATE comprobantes_manuales
+           SET campana = $1, fecha = $2, nombre = $3, importe = $4, destino = $5, lider = $6, observaciones = $7, estado = $8
+           WHERE id_compr_manual = $9
+           RETURNING id_compr_manual AS id`,
+          [campana, fecha, nombre, importe, destino, lider, observaciones, estado, id]
+        );
+        if (resDb.rowCount === 0) {
+          sendJson(404, { ok: false, error: 'Registro no encontrado' });
+          return true;
+        }
+        sendJson(200, { ok: true, id });
+        return true;
+      } catch (err) {
+        sendJson(500, { ok: false, error: err.message });
+        return true;
+      }
+    }
+    sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+    return true;
+  }
+
+  // GET /api/comprobantes-sin-pedido
+  if (apiPath === '/api/comprobantes-sin-pedido' && req.method === 'GET') {
+    if (!db) {
+      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+      return true;
+    }
+    try {
+      const rawCampana = (parsedUrl.searchParams.get('campana') || '').trim().toUpperCase();
+      const campana = rawCampana.replace(/^C/, '');
+      const params = [];
+      let campanaFilter = '';
+      if (campana) {
+        params.push(campana);
+        campanaFilter = `AND REGEXP_REPLACE(UPPER(cm.campana), '^C', '') = $1`;
+      }
+      const sql = `
+        SELECT cm.id_compr_manual, cm.campana, cm.fecha, cm.hora, cm.nombre, cm.importe, cm.destino, cm.lider, cm.observaciones
+        FROM comprobantes_manuales cm
+        WHERE cm.estado = 'activo'
+          ${campanaFilter}
+          AND NOT EXISTS (
+            SELECT 1 FROM pedidos.pedidos p
+            WHERE p.estado = 'activo'
+              AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(cm.campana), '^C', '')
+              AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(cm.nombre))
+          )
+        ORDER BY cm.campana DESC, cm.fecha DESC, cm.nombre ASC
+      `;
+      const resDb = await db.query(sql, params);
+      sendJson(200, { ok: true, comprobantes: resDb.rows, total: resDb.rows.length });
+      return true;
+    } catch (err) {
+      console.warn('Error consultando comprobantes sin pedido:', err.message);
+      sendJson(500, { ok: false, error: 'Error al consultar comprobantes sin pedido' });
+      return true;
+    }
   }
 
   // DELETE / POST /api/registros-manuales (marcar como inactivo - borrado lógico, nunca se borra de la BD)
@@ -1468,16 +2141,24 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             COALESCE(m.estado, 'activo') as estado,
             to_char(m.created_at, 'DD/MM/YYYY HH24:MI') as "creadoEl",
             (c.id_compr_carpeta IS NOT NULL) as "tieneArchivo",
+            EXISTS (
+              SELECT 1 FROM pedidos.pedidos p
+              WHERE p.estado = 'activo'
+                AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(m.campana), '^C', '')
+                AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(m.nombre))
+            ) as "tienePedido",
             c.archivo as "archivoCoincidente"
           FROM comprobantes_manuales m
           LEFT JOIN LATERAL (
             SELECT c.id_compr_carpeta, c.archivo
             FROM comprobantes_carpeta c
+            LEFT JOIN comprobantes_ocr o ON o.id_compr_carpeta = c.id_compr_carpeta
             WHERE REGEXP_REPLACE(UPPER(c.campana), '^C', '') = REGEXP_REPLACE(UPPER(m.campana), '^C', '')
-              AND ABS(c.importe - m.importe) < 1
+              AND ABS(COALESCE(c.importe, o.importe, -1) - m.importe) < 1
               AND (
-                LOWER(TRIM(c.destino)) = LOWER(TRIM(m.destino))
-                OR (LOWER(TRIM(m.destino)) = 'empresa' AND (LOWER(c.destino) LIKE '%empresa%' OR LOWER(c.destino) LIKE '%perla%'))
+                LOWER(TRIM(COALESCE(o.destino, 'Empresa'))) IN ('no identificado', 'no legible', 'pendiente de sincronizar')
+                OR LOWER(TRIM(COALESCE(o.destino, 'Empresa'))) = LOWER(TRIM(m.destino))
+                OR (LOWER(TRIM(m.destino)) = 'empresa' AND (LOWER(COALESCE(o.destino, 'Empresa')) LIKE '%empresa%' OR LOWER(COALESCE(o.destino, '')) LIKE '%perla%'))
               )
               AND (
                 LOWER(TRIM(c.nombre)) = LOWER(TRIM(m.nombre))
@@ -1586,6 +2267,51 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     });
     res.end(buf);
     return true;
+  }
+
+  // POST /api/exportar-xlsx (generar archivo .xlsx nativo desde filas filtradas en el frontend)
+  if (apiPath === '/api/exportar-xlsx' && req.method === 'POST') {
+    try {
+      const body = await getJsonBody(req);
+      const filas = Array.isArray(body.filas) ? body.filas : [];
+      const nombreHoja = String(body.nombreHoja || 'Comprobantes').replace(/[\\/?*[\]:]/g, '').substring(0, 31) || 'Comprobantes';
+      let nombreArchivo = String(body.nombreArchivo || 'comprobantes.xlsx').replace(/[^a-zA-Z0-9._-]/g, '_');
+      if (!nombreArchivo.toLowerCase().endsWith('.xlsx')) {
+        nombreArchivo = nombreArchivo.replace(/\.xls$/i, '') + '.xlsx';
+      }
+
+      const XLSX = require('xlsx');
+      const ws = XLSX.utils.aoa_to_sheet(filas);
+
+      if (Array.isArray(body.colWidths) && body.colWidths.length) {
+        ws['!cols'] = body.colWidths.map((w) => ({ wch: Number(w) || 15 }));
+      } else if (filas.length) {
+        const maxCols = Math.max(...filas.map((r) => (Array.isArray(r) ? r.length : 0)));
+        ws['!cols'] = Array.from({ length: maxCols }, (_, colIdx) => {
+          const maxLen = filas.reduce((acc, row) => {
+            const val = Array.isArray(row) && row[colIdx] !== undefined && row[colIdx] !== null ? String(row[colIdx]) : '';
+            return Math.max(acc, Math.min(val.length, 45));
+          }, 10);
+          return { wch: maxLen + 3 };
+        });
+      }
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, nombreHoja);
+      const buf = XLSX.write(wb, { bookType: 'xlsx', type: 'buffer' });
+
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="${nombreArchivo}"`,
+        'Access-Control-Allow-Origin': '*'
+      });
+      res.end(buf);
+      return true;
+    } catch (err) {
+      console.error('Error generando .xlsx:', err);
+      sendJson(500, { ok: false, error: 'Error generando archivo Excel (.xlsx): ' + err.message });
+      return true;
+    }
   }
 
   return false;

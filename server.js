@@ -2,7 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
-const PORT = process.env.PORT || 8085;
+const PORT = process.env.PORT || 8086;
 const BASE_WEB_DIR = __dirname;
 const CONFIG_FILE = path.join(BASE_WEB_DIR, 'config.json');
 
@@ -61,8 +61,9 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Servir archivos estáticos de la SPA (soportando tanto / como /comprobantes_v2/...)
+  // Servir archivos estáticos de la SPA (soportando tanto / como /PNCA2027/Comprobantes/ y /comprobantes_v2/)
   let cleanPath = decodeURIComponent(pathname);
+  cleanPath = cleanPath.replace(/^\/PNCA2027\/Comprobantes(\/|$)/i, '/');
   cleanPath = cleanPath.replace(/^\/comprobantes_v2(\/|$)/, '/');
   cleanPath = cleanPath.replace(/^\/comprobantes_para_web(\/|$)/, '/');
   if (cleanPath === '' || cleanPath === '/') {
@@ -78,7 +79,11 @@ const server = http.createServer(async (req, res) => {
   if (filePath.startsWith(BASE_WEB_DIR) && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-    res.writeHead(200, { 'Content-Type': contentType });
+    const headers = { 'Content-Type': contentType };
+    if (ext === '.html' || ext === '.js' || ext === '.mjs' || ext === '.css') {
+      headers['Cache-Control'] = 'no-cache';
+    }
+    res.writeHead(200, headers);
     const staticStream = fs.createReadStream(filePath);
     staticStream.on('error', (err) => {
       console.error(`Error leyendo estático ${filePath}:`, err.message);

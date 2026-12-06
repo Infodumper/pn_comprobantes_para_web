@@ -234,6 +234,12 @@ body {
   box-shadow: 0 2px 6px rgba(20, 88, 144, 0.15);
 }
 
+.header__user-badge.is-api-ok {
+  background-color: #F0FDF4;
+  border-color: #86EFAC;
+  color: #166534;
+}
+
 .user-avatar-icon {
   font-size: 0.95rem;
 }
@@ -696,6 +702,22 @@ body {
   color: #DC2626;
   border: 1.5px solid #FCA5A5;
   box-shadow: 0 1px 3px rgba(220, 38, 38, 0.15);
+}
+
+/* V = Verificado en portal con Monto (Azul) */
+.status-badge--V {
+  background-color: #EFF6FF;
+  color: #1D4ED8;
+  border: 1.5px solid #93C5FD;
+  box-shadow: 0 1px 3px rgba(29, 78, 216, 0.15);
+}
+
+/* B = Bloqueado / No es para la Empresa (Negro sobre gris) */
+.status-badge--B {
+  background-color: #E5E7EB;
+  color: #111827;
+  border: 1.5px solid #9CA3AF;
+  box-shadow: 0 1px 3px rgba(17, 24, 39, 0.15);
 }
 
 /* Destinatario leído del comprobante ("Cuenta destino" o "Para") */
@@ -2977,6 +2999,33 @@ body {
   background: #F8FAFC;
   border-radius: 6px;
   border: 1px solid #E2E8F0;
+}
+
+.manual-filters-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  user-select: none;
+  margin-bottom: 0.4rem;
+}
+
+.manual-filters-header.is-collapsed {
+  margin-bottom: 0;
+}
+
+.manual-filters-title {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--azul-kaizuna);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.btn-card-toggle--sm {
+  width: 22px;
+  height: 22px;
+  font-size: 0.62rem;
 }
 
 #seccion-registrar .manual-filters-grid {

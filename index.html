@@ -11,21 +11,22 @@
   <link href="https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,500;0,600;0,700;1,600&family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
   
   <script>
-    // Si se accede desde Apache (puerto 80), redirigir directamente al servidor Node.js en puerto 8085
-    if (window.location.port !== "8085" && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")) {
-      window.location.replace("http://" + window.location.hostname + ":8085" + (window.location.pathname.startsWith("/comprobantes_para_web") ? window.location.pathname.replace(/^\/comprobantes_para_web/, "") : window.location.pathname) + window.location.search);
+    // Si se accede desde Apache (puerto 80), redirigir directamente al servidor Node.js de v2 en puerto 8086
+    if (window.location.port !== "8086" && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")) {
+      window.location.replace("http://" + window.location.hostname + ":8086" + window.location.pathname.replace(/^\/(PNCA2027\/Comprobantes|comprobantes_v2|comprobantes_para_web)/i, "") + window.location.search);
     }
   </script>
-  <link rel="stylesheet" href="styles.css?v=20261130_06" />
+  <link rel="stylesheet" href="../styles/base.css" />
+  <link rel="stylesheet" href="styles.css?v=20261201_02" />
 </head>
 <body>
   <!-- Header / Barra de Navegación -->
   <header class="header">
     <div class="header__container">
       <div class="header__brand">
-        <div class="header__logo-wrap">
+        <a href="../index.html" class="header__logo-wrap" title="Volver al Portal" aria-label="Volver al Portal" style="text-decoration: none; cursor: pointer;">
           <img src="assets/logo_costa_atlantica.png" alt="Costa Atlántica" class="header__logo header__logo--ca" />
-        </div>
+        </a>
         <div class="header__divider" aria-hidden="true"></div>
         <div class="header__titles">
           <h1 class="header__title">Comprobantes</h1>
@@ -63,17 +64,15 @@
         </button>
       </nav>
 
-      <!-- Usuario Activo (solo nombre) -->
-      <div class="header__user-badge" id="header-user-badge" title="Usuario activo (Clic para cambiar usuario / Login)" role="button" tabindex="0">
-        <span class="user-avatar-icon">👤</span>
-        <div class="header__user-text">
-          <span class="header__user-name" id="nav-user-nombre">Paola Estévez</span>
+      <!-- Usuario Activo + Volver -->
+      <div style="display:flex; align-items:center; gap:0.65rem;">
+        <div class="header__user-badge is-api-ok" id="header-user-badge" title="Usuario activo / API Conectada (Clic para cambiar usuario / Login)" role="button" tabindex="0">
+          <span class="user-avatar-icon">👤</span>
+          <div class="header__user-text">
+            <span class="header__user-name" id="nav-user-nombre">Paola Estévez</span>
+          </div>
         </div>
-      </div>
-
-      <!-- Estado de conexión API: solo círculo verde -->
-      <div class="header__status" id="api-status-badge" title="API Conectada" aria-label="API Conectada">
-        <span class="status-dot"></span>
+        <a href="../index.html" class="btn btn--ghost" style="padding: 0.45rem 0.9rem; font-size: 0.88rem;">Volver</a>
       </div>
     </div>
   </header>
@@ -302,7 +301,14 @@
         <div id="body-tabla-manual" class="card-collapsible-body">
           <!-- Filtros de la Tabla -->
           <div class="manual-filters-bar">
-            <div class="manual-filters-grid">
+            <div class="manual-filters-header" id="header-filtros-manual" title="Contraer / Expandir filtros">
+              <span class="manual-filters-title">Filtros</span>
+              <button type="button" class="btn-card-toggle btn-card-toggle--sm" id="btn-toggle-filtros-manual" title="Contraer / Expandir filtros" aria-label="Contraer filtros">
+                <span class="toggle-icon">▲</span>
+              </button>
+            </div>
+            <div id="body-filtros-manual" class="card-collapsible-body">
+              <div class="manual-filters-grid">
               <!-- Filtro por Campaña -->
               <div class="filter-col">
                 <label for="filtro-manual-campana" class="filter-label">Campaña:</label>
@@ -359,6 +365,7 @@
                   placeholder="Nombre, importe..."
                 />
               </div>
+              </div>
             </div>
           </div>
 
@@ -373,8 +380,6 @@
                   <th class="th-clickable" data-sort="nombre">Nombre (Cliente) <span class="sort-indicator">⇅</span></th>
                   <th class="th-clickable" data-sort="destino">Destino <span class="sort-indicator">⇅</span></th>
                   <th class="th-clickable text-right" data-sort="importe">Importe <span class="sort-indicator">⇅</span></th>
-                  <th class="th-clickable text-center" data-sort="estado">Estado <span class="sort-indicator">⇅</span></th>
-                  <th>Observaciones</th>
                   <th class="text-center" style="width: 70px;">Acción</th>
                 </tr>
               </thead>
@@ -462,6 +467,7 @@
       <div id="contenedor-resultados" class="results-container" hidden>
         <!-- Resumen del cliente y estadísticas -->
         <div class="client-summary-card">
+          <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 1rem;">
           <div class="client-summary__left">
             <div class="client-avatar">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -654,6 +660,7 @@
       <div id="contenedor-resultado-campana" class="results-container" hidden>
         <!-- Resumen de Campaña -->
         <div class="client-summary-card">
+          <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 1rem;">
           <div class="client-summary__left">
             <div class="client-avatar" style="background-color: var(--verde-suave-light); color: var(--verde-suave);">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -669,9 +676,23 @@
               </p>
             </div>
           </div>
+          <button type="button" class="btn btn--secondary btn--lg" id="btn-generar-excel-campana" style="flex-shrink: 0;" title="Generar y descargar Excel con el detalle de comprobantes">
+            <span class="btn__spinner" aria-hidden="true"></span>
+            <svg class="btn__icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="16" y1="13" x2="8" y2="13"></line>
+              <line x1="16" y1="17" x2="8" y2="17"></line>
+              <polyline points="10 9 9 9 8 9"></polyline>
+            </svg>
+            <span class="btn__label">Exportar Excel</span>
+          </button>
+          </div>
 
+          <!-- Métricas del escaneo + Botones en una sola línea -->
+          <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 1rem; flex-wrap: nowrap;">
           <!-- Métricas del escaneo -->
-          <div class="client-stats">
+          <div class="client-stats" style="flex-shrink: 0;">
             <div class="stat-item">
               <span class="stat-item__value" id="stat-campana-total">0</span>
               <span class="stat-item__label">Encontrados</span>
@@ -687,7 +708,7 @@
           </div>
 
           <!-- Botones de acción masiva: Subir Todo, Subir Seleccionados y Exportar Excel -->
-          <div class="client-summary__actions" style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+          <div class="client-summary__actions" style="display: flex; gap: 0.5rem; flex-wrap: nowrap; flex-shrink: 0;">
             <button type="button" class="btn btn--primary btn--lg" id="btn-subir-todo" title="Subir todos los comprobantes que aún no se han subido (en lotes internos de 10)">
               <span class="btn__spinner" aria-hidden="true"></span>
               <svg class="btn__icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
@@ -710,17 +731,7 @@
               </svg>
               <span class="btn__label" id="label-forzar-subida">Forzar Subida</span>
             </button>
-            <button type="button" class="btn btn--secondary btn--lg" id="btn-generar-excel-campana" title="Generar y descargar Excel con el detalle de comprobantes">
-              <span class="btn__spinner" aria-hidden="true"></span>
-              <svg class="btn__icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                <polyline points="14 2 14 8 20 8"></polyline>
-                <line x1="16" y1="13" x2="8" y2="13"></line>
-                <line x1="16" y1="17" x2="8" y2="17"></line>
-                <polyline points="10 9 9 9 8 9"></polyline>
-              </svg>
-              <span class="btn__label">Exportar Excel</span>
-            </button>
+          </div>
           </div>
         </div>
 
@@ -822,6 +833,7 @@
                   </div>
                 </th>
                 <th class="text-center" style="width: 80px;">Imagen</th>
+                <th class="text-center" style="width: 90px;" title="Indica si fue cargado manualmente en la pestaña Registrados">Registrado</th>
                 <th class="text-center" style="width: 70px;">Estado</th>
               </tr>
             </thead>
@@ -899,6 +911,6 @@
     </div>
   </div>
 
-  <script type="module" src="app.js?v=20261130_08"></script>
+  <script type="module" src="app.js?v=20261201_03"></script>
 </body>
 </html>

@@ -2,7 +2,7 @@
  * Cliente HTTP para API local Node.js y Google Apps Script
  * Comprobantes Web · Perla Negra SRL
  */
-import { API_URL } from "./state.js";
+import { API_URL } from "./state.js?v=20261201_02";
 
 export async function consultarApi(payload) {
   // 1. Intentar primero a través del backend local Node.js (evita bloqueos de Brave Shields / CORS en script.google.com)
@@ -41,18 +41,18 @@ export async function consultarApi(payload) {
 
 /**
  * Obtiene la URL base de la API local Node.js.
- * Si la app se sirve desde el propio puerto 8085, usa ruta relativa ("").
- * Si se accede desde Apache (puerto 80), file:// o red local, redirige las peticiones al puerto 8085.
+ * Si la app se sirve desde el propio puerto 8086, usa ruta relativa ("").
+ * Si se accede desde Apache (puerto 80), file:// o red local, redirige las peticiones al puerto 8086.
  */
 export function getApiBaseUrl() {
   if (typeof window !== "undefined" && window.location) {
-    if (window.location.port === "8085") {
+    if (window.location.port === "8086") {
       return "";
     }
     const host = window.location.hostname || "localhost";
-    return `http://${host}:8085`;
+    return `http://${host}:8086`;
   }
-  return "http://localhost:8085";
+  return "http://localhost:8086";
 }
 
 export async function fetchConfig() {
