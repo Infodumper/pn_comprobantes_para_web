@@ -1,11 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const zlib = require('zlib');
 const { execFileSync } = require('child_process');
-
-try {
-  delete require.cache[require.resolve('./parsers.js')];
-} catch (_) {}
 
 const {
   parseDestinatarioFromText,
@@ -13,6 +10,8 @@ const {
   normalizeAmount,
   extractAmountFromText,
   parseReceiptFilename,
+  parseFilenameDetails,
+  getLeaderFromSubfolder,
   extractAllReceiptFields,
   compareCampanasNnAA
 } = require('./parsers.js');
@@ -50,15 +49,396 @@ const CLIENTES_FILE = path.join(BASE_DIR, 'clientes.json');
 const REGISTROS_MANUALES_FILE = path.join(BASE_DIR, 'registros_manuales.json');
 const API_URL_PERLA_NEGRA = "https://script.google.com/macros/s/AKfycbxMpLnqYvBR7A9OyliThTVm0VclyNIgRVflD9l3cM_2ry34971Z4lk5oJFT6Uw3S6ln/exec";
 
-function getJsonFile(filePath, defaultVal = []) {
-  try {
-    if (fs.existsSync(filePath)) {
-      return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+function listarCampanasDrive(driveBasePath) {
+  if (!driveBasePath || !fs.existsSync(driveBasePath)) return [];
+  const entries = fs.readdirSync(driveBasePath, { withFileTypes: true });
+  const campanas = [];
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    if (/^20\d{2}$/.test(entry.name)) {
+      // Carpetas de año ej: 2025
+      try {
+        const subPath = path.join(driveBasePath, entry.name);
+        const subEntries = fs.readdirSync(subPath, { withFileTypes: true });
+        for (const sub of subEntries) {
+          if (!sub.isDirectory()) continue;
+          const subMatch = sub.name.match(/\b(C?\d{4})\b/i);
+          if (subMatch) {
+            let code = subMatch[1].toUpperCase();
+            if (code.startsWith('C')) code = code.substring(1);
+            campanas.push({
+              codigo: code,
+              carpeta: `${entry.name}/${sub.name}`,
+              path: path.join(subPath, sub.name)
+            });
+          }
+        }
+      } catch (_) {}
+      continue;
     }
+
+    const match = entry.name.match(/\b(C?\d{4})\b/i);
+    if (match) {
+      let code = match[1].toUpperCase();
+      if (code.startsWith('C')) code = code.substring(1);
+      campanas.push({
+        codigo: code,
+        carpeta: entry.name,
+        path: path.join(driveBasePath, entry.name)
+      });
+    }
+  }
+
+  campanas.sort(compareCampanasNnAA);
+  return campanas;
+}
+
+function obtenerUltimaCampanaCarpeta() {
+  try {
+    const cfg = getConfig();
+    const campanasDrive = listarCampanasDrive(cfg.driveBasePath);
+    if (campanasDrive.length > 0) return campanasDrive[0].codigo;
+  } catch (_) {}
+
+  try {
+    if (fs.existsSync(ENTREGA_PEDIDOS_DIR)) {
+      const codigos = fs.readdirSync(ENTREGA_PEDIDOS_DIR, { withFileTypes: true })
+        .filter(ent => ent.isDirectory())
+        .map(ent => normalizarCampanaEntrega(ent.name))
+        .filter(Boolean)
+        .sort(compareCampanasNnAA);
+      if (codigos.length > 0) return codigos[0];
+    }
+  } catch (_) {}
+
+  return null;
+}
+
+function normalizarNombreTokens(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .split(/[^A-Z0-9]+/)
+    .filter(t => t.length >= 2);
+}
+
+function nombresCoinciden(nombreA, nombreB) {
+  const normA = String(nombreA || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
+  const normB = String(nombreB || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
+  if (!normA || !normB) return false;
+  if (normA === normB) return true;
+  const tokensA = normalizarNombreTokens(normA);
+  const tokensB = normalizarNombreTokens(normB);
+  if (tokensA.length < 2 || tokensB.length < 2) return false;
+  const matches = tokensA.filter(t => tokensB.includes(t));
+  return matches.length >= 2;
+}
+
+const ENTREGA_PEDIDOS_DIR = 'C:\\PerlaNegra\\11 NACHO ADMINISTRATIVO\\02 Entrega de pedidos';
+const REPORTES_EMPRESA_DIR = 'C:\\PerlaNegra\\11 NACHO ADMINISTRATIVO\\03 Reportes\\Minipedido';
+
+function parsearNumeroExcel(val) {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  let s = String(val ?? '').trim();
+  if (!s) return 0;
+  s = s.replace(/\$/g, '').replace(/\s+/g, '');
+  if (s.includes(',') && s.includes('.')) {
+    s = s.replace(/\./g, '').replace(',', '.');
+  } else if (s.includes(',')) {
+    s = s.replace(',', '.');
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function parsearReporteEmpresa(excelPath, campana) {
+  const XLSX = require('xlsx');
+  const wb = XLSX.readFile(excelPath);
+  const hoja = wb.SheetNames[0];
+  const ws = wb.Sheets[hoja];
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+
+  let nroLider = null;
+  let nombreLider = '';
+  let nroProceso = null;
+  let hIdx = -1;
+
+  for (let i = 0; i < Math.min(rows.length, 30); i++) {
+    const r = rows[i];
+    for (let c = 0; c < r.length; c++) {
+      const txt = String(r[c] ?? '').trim();
+      if (!txt) continue;
+      if (/^L[íi]der\s*:/i.test(txt) && !nombreLider) {
+        const rest = r.slice(c + 1).map(v => String(v ?? '').trim()).filter(Boolean);
+        for (const v of rest) {
+          if (nroLider === null && /^\d+$/.test(v)) {
+            nroLider = parseInt(v, 10);
+          } else if (!nombreLider && !/^L[ÍI]DER\b/i.test(v)) {
+            nombreLider = v.toUpperCase();
+            break;
+          }
+        }
+      }
+      if (/^Nro\s+de\s+Proceso\s*:?/i.test(txt) && nroProceso === null) {
+        const rest = r.slice(c + 1).map(v => String(v ?? '').trim()).filter(Boolean);
+        const numStr = rest.find(v => /^\d+$/.test(v));
+        if (numStr) nroProceso = parseInt(numStr, 10);
+      }
+    }
+    const vals = r.map(v => String(v ?? '').trim());
+    if (vals.some(v => /^N[°º]?\s*Cli/i.test(v)) && vals.some(v => /^Cliente$/i.test(v))) {
+      hIdx = i;
+      break;
+    }
+  }
+
+  if (hIdx < 0) return [];
+
+  const rowH1 = rows[hIdx] || [];
+  const rowH2 = rows[hIdx + 1] || [];
+  const maxCols = Math.max(rowH1.length, rowH2.length);
+  const colMap = {};
+
+  for (let c = 0; c < maxCols; c++) {
+    const label = (String(rowH1[c] ?? '').trim() + ' ' + String(rowH2[c] ?? '').trim()).trim();
+    if (!label) continue;
+    if (/^N[°º]?\s*Cli/i.test(label)) colMap.nro_cliente = c;
+    else if (/^Cliente$/i.test(label)) colMap.nombre = c;
+    else if (/U\.?\s*Ent/i.test(label)) colMap.ud_entregadas = c;
+    else if (/Falt/i.test(label)) colMap.faltantes = c;
+    else if (/U\.?\s*Ped/i.test(label)) colMap.ud_pedidas = c;
+    else if (/^P\.?V\.?P\.?$/i.test(label)) colMap.pvp = c;
+    else if (/^Ofertas$/i.test(label)) colMap.ofertas = c;
+    else if (/^Extras$/i.test(label)) colMap.extras = c;
+    else if (/Costo\s*Rev/i.test(label)) colMap.costo_rev = c;
+    else if (/Bonif/i.test(label)) colMap.bonif = c;
+  }
+
+  if (colMap.nro_cliente == null || colMap.nombre == null || colMap.pvp == null) return [];
+
+  const archivoOrigen = path.basename(excelPath);
+  const pedidos = [];
+
+  for (let i = hIdx + 2; i < rows.length; i++) {
+    const r = rows[i];
+    const joined = r.map(v => String(v ?? '').trim()).join(' ');
+    if (/TOTALES\s*:?|PAGAR[ÉE]|Comis\.\s*L[íi]deres/i.test(joined)) break;
+
+    const rawNro = String(r[colMap.nro_cliente] ?? '').trim();
+    const rawNombre = String(r[colMap.nombre] ?? '').trim();
+    if (!/^\d+$/.test(rawNro) || !rawNombre) continue;
+
+    pedidos.push({
+      campana,
+      nro_proceso: nroProceso,
+      nro_cliente: parseInt(rawNro, 10),
+      nombre: rawNombre.replace(/\s+/g, ' ').toUpperCase(),
+      nro_lider: nroLider,
+      nombre_lider: nombreLider || '',
+      ud_entregadas: Math.round(parsearNumeroExcel(colMap.ud_entregadas != null ? r[colMap.ud_entregadas] : 0)),
+      faltantes: Math.round(parsearNumeroExcel(colMap.faltantes != null ? r[colMap.faltantes] : 0)),
+      ud_pedidas: Math.round(parsearNumeroExcel(colMap.ud_pedidas != null ? r[colMap.ud_pedidas] : 0)),
+      pvp: parsearNumeroExcel(colMap.pvp != null ? r[colMap.pvp] : 0),
+      extras: parsearNumeroExcel(colMap.extras != null ? r[colMap.extras] : 0),
+      ofertas: parsearNumeroExcel(colMap.ofertas != null ? r[colMap.ofertas] : 0),
+      costo_rev: parsearNumeroExcel(colMap.costo_rev != null ? r[colMap.costo_rev] : 0),
+      bonif: Math.round(parsearNumeroExcel(colMap.bonif != null ? r[colMap.bonif] : 0)),
+      archivo_origen: archivoOrigen
+    });
+  }
+
+  return pedidos;
+}
+
+async function importarReportesEmpresa(dbConn, filtroCampana = null) {
+  if (!fs.existsSync(REPORTES_EMPRESA_DIR)) {
+    throw new Error(`No se encuentra la carpeta: ${REPORTES_EMPRESA_DIR}`);
+  }
+  const dirs = fs.readdirSync(REPORTES_EMPRESA_DIR, { withFileTypes: true })
+    .filter(d => d.isDirectory() && /^C?\d{4}$/i.test(d.name.trim()));
+
+  const campanasSet = new Set();
+  let archivosLeidos = 0;
+  let archivosOmitidos = 0;
+  let registrosImportados = 0;
+
+  for (const d of dirs) {
+    const campana = normalizarCampanaEntrega(d.name);
+    if (!campana) continue;
+    if (filtroCampana && campana !== filtroCampana) continue;
+
+    const dirPath = path.join(REPORTES_EMPRESA_DIR, d.name);
+    let files = [];
+    try {
+      files = fs.readdirSync(dirPath, { withFileTypes: true })
+        .filter(e => e.isFile() && /\.(xls|xlsx)$/i.test(e.name) && !e.name.startsWith('~$'))
+        .map(e => e.name);
+    } catch (_) {
+      continue;
+    }
+
+    for (const f of files) {
+      if (/unificado|pedidos_gerencia|entregas_|se[ñn]as/i.test(f)) {
+        archivosOmitidos++;
+        continue;
+      }
+      const fullPath = path.join(dirPath, f);
+      let filas = [];
+      try {
+        filas = parsearReporteEmpresa(fullPath, campana);
+      } catch (_) {
+        archivosOmitidos++;
+        continue;
+      }
+      if (filas.length === 0) {
+        archivosOmitidos++;
+        continue;
+      }
+      archivosLeidos++;
+      campanasSet.add(campana);
+
+      for (const p of filas) {
+        await dbConn.query(
+          `INSERT INTO pedidos.pedidos_pn
+            (campana, nro_proceso, nro_cliente, nombre, nro_lider, nombre_lider,
+             ud_entregadas, faltantes, ud_pedidas, pvp, extras, ofertas, costo_rev, bonif, archivo_origen, estado)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'activo')
+           ON CONFLICT (campana, nro_cliente, nombre_lider) DO UPDATE SET
+             nro_proceso    = EXCLUDED.nro_proceso,
+             nombre         = EXCLUDED.nombre,
+             nro_lider      = EXCLUDED.nro_lider,
+             ud_entregadas  = EXCLUDED.ud_entregadas,
+             faltantes      = EXCLUDED.faltantes,
+             ud_pedidas     = EXCLUDED.ud_pedidas,
+             pvp            = EXCLUDED.pvp,
+             extras         = EXCLUDED.extras,
+             ofertas        = EXCLUDED.ofertas,
+             costo_rev      = EXCLUDED.costo_rev,
+             bonif          = EXCLUDED.bonif,
+             archivo_origen = EXCLUDED.archivo_origen,
+             estado         = 'activo',
+             updated_at     = CURRENT_TIMESTAMP`,
+          [
+            p.campana, p.nro_proceso, p.nro_cliente, p.nombre, p.nro_lider, p.nombre_lider,
+            p.ud_entregadas, p.faltantes, p.ud_pedidas, p.pvp, p.extras, p.ofertas,
+            p.costo_rev, p.bonif, p.archivo_origen
+          ]
+        );
+        registrosImportados++;
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    campanas_procesadas: Array.from(campanasSet).sort(compareCampanasNnAA),
+    archivos_leidos: archivosLeidos,
+    archivos_omitidos: archivosOmitidos,
+    registros_importados: registrosImportados
+  };
+}
+
+function normalizarCampanaEntrega(nombre) {
+  const limpio = String(nombre || '').trim().toUpperCase().replace(/^C(?=\d{4}$)/, '');
+  return /^\d{4}$/.test(limpio) ? limpio : null;
+}
+
+function listarArchivosGerenciaOriginal() {
+  if (!fs.existsSync(ENTREGA_PEDIDOS_DIR)) return [];
+  const porCampana = new Map();
+  let entradas = [];
+  try {
+    entradas = fs.readdirSync(ENTREGA_PEDIDOS_DIR, { withFileTypes: true });
+  } catch (_) {
+    return [];
+  }
+  for (const ent of entradas) {
+    if (!ent.isDirectory()) continue;
+    const campana = normalizarCampanaEntrega(ent.name);
+    if (!campana) continue;
+    const dirPath = path.join(ENTREGA_PEDIDOS_DIR, ent.name);
+    let archivos = [];
+    try {
+      archivos = fs.readdirSync(dirPath).filter(f => !f.startsWith('~$') && /gerencia_original.*\.xlsx$/i.test(f));
+    } catch (_) {
+      continue;
+    }
+    for (const archivo of archivos) {
+      const fullPath = path.join(dirPath, archivo);
+      let mtimeMs = 0;
+      try { mtimeMs = fs.statSync(fullPath).mtimeMs; } catch (_) {}
+      const prev = porCampana.get(campana);
+      if (!prev || mtimeMs > prev.mtimeMs) {
+        porCampana.set(campana, { campana, archivo, fullPath, mtimeMs });
+      }
+    }
+  }
+  return Array.from(porCampana.values()).sort((a, b) => compareCampanasNnAA(a.campana, b.campana));
+}
+
+function parsearGerenciaOriginal(excelPath, campana) {
+  const XLSX = require('xlsx');
+  const wb = XLSX.readFile(excelPath);
+  const hoja = wb.SheetNames[0];
+  const ws = wb.Sheets[hoja];
+  const filas = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+
+  const pedidos = [];
+  let liderActual = '';
+  for (const row of filas) {
+    const textoFila = row.map(c => String(c ?? '').trim()).find(c => c.toUpperCase().startsWith('LIDER'));
+    if (textoFila) {
+      const idxGuion = textoFila.indexOf('- ');
+      liderActual = idxGuion >= 0 ? textoFila.slice(idxGuion + 2).trim() : textoFila;
+      continue;
+    }
+    const nro = String(row[1] ?? '').trim();
+    const cliente = String(row[2] ?? '').trim();
+    if (!/^\d+$/.test(nro) || !cliente) continue;
+    pedidos.push({
+      campana,
+      nro,
+      cliente,
+      unidades: Number(row[3]) || 0,
+      pvp: Number(row[4]) || 0,
+      lider: liderActual
+    });
+  }
+  return { hoja, pedidos };
+}
+
+// Caché en memoria sincronizado por mtimeMs para evitar fs.readFileSync + JSON.parse repetidos
+const _jsonMemCache = new Map();
+const _fsDirCache = new Map();
+const _campaignFolderCache = new Map();
+const FS_CACHE_TTL_MS = 15000;
+
+function invalidateDriveCaches() {
+  _fsDirCache.clear();
+  _campaignFolderCache.clear();
+}
+
+function readJsonCached(filePath, defaultVal) {
+  try {
+    if (!fs.existsSync(filePath)) return defaultVal;
+    const mtimeMs = fs.statSync(filePath).mtimeMs;
+    const hit = _jsonMemCache.get(filePath);
+    if (hit && hit.mtimeMs === mtimeMs) {
+      return hit.data;
+    }
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    _jsonMemCache.set(filePath, { mtimeMs, data: parsed });
+    return parsed;
   } catch (e) {
     console.error(`Error leyendo ${filePath}:`, e);
+    return defaultVal;
   }
-  return defaultVal;
+}
+
+function getJsonFile(filePath, defaultVal = []) {
+  return readJsonCached(filePath, defaultVal);
 }
 
 function saveJsonFile(filePath, data) {
@@ -79,17 +459,16 @@ function writeJsonAtomic(filePath, data) {
     try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (_) {}
     fs.writeFileSync(filePath, json, 'utf-8');
   }
+  try {
+    const mtimeMs = fs.statSync(filePath).mtimeMs;
+    _jsonMemCache.set(filePath, { mtimeMs, data });
+  } catch (_) {
+    _jsonMemCache.delete(filePath);
+  }
 }
 
 function getDestinatariosCache() {
-  try {
-    if (fs.existsSync(DESTINATARIOS_CACHE_FILE)) {
-      return JSON.parse(fs.readFileSync(DESTINATARIOS_CACHE_FILE, 'utf-8'));
-    }
-  } catch (e) {
-    console.error("Error leyendo destinatarios_cache.json:", e);
-  }
-  return {};
+  return readJsonCached(DESTINATARIOS_CACHE_FILE, {});
 }
 
 function saveDestinatariosCache(cache) {
@@ -101,14 +480,7 @@ function saveDestinatariosCache(cache) {
 }
 
 function getOcrFullCache() {
-  try {
-    if (fs.existsSync(OCR_FULL_CACHE_FILE)) {
-      return JSON.parse(fs.readFileSync(OCR_FULL_CACHE_FILE, 'utf-8'));
-    }
-  } catch (e) {
-    console.error("Error leyendo ocr_full_cache.json:", e);
-  }
-  return {};
+  return readJsonCached(OCR_FULL_CACHE_FILE, {});
 }
 
 function saveOcrFullCache(cache) {
@@ -168,31 +540,37 @@ function runOcrOnFiles(filePaths) {
   return {};
 }
 
+let _envMemCache = { mtimeMs: -1, vars: {} };
 function readEnvFile() {
-  const envPath = path.join(BASE_DIR, '.env');
-  const envVars = {};
-  if (fs.existsSync(envPath)) {
-    try {
-      const content = fs.readFileSync(envPath, 'utf-8');
-      const lines = content.split(/\r?\n/);
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith('#')) continue;
-        const eqIdx = trimmed.indexOf('=');
-        if (eqIdx !== -1) {
-          const key = trimmed.slice(0, eqIdx).trim();
-          let val = trimmed.slice(eqIdx + 1).trim();
-          if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-            val = val.slice(1, -1);
-          }
-          envVars[key] = val;
+  const rootEnv = path.join(BASE_DIR, '..', '.env');
+  const localEnv = path.join(BASE_DIR, '.env');
+  const envPath = fs.existsSync(localEnv) ? localEnv : rootEnv;
+  if (!fs.existsSync(envPath)) return {};
+  try {
+    const mtimeMs = fs.statSync(envPath).mtimeMs;
+    if (_envMemCache.mtimeMs === mtimeMs) return _envMemCache.vars;
+    const envVars = {};
+    const content = fs.readFileSync(envPath, 'utf-8');
+    const lines = content.split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx !== -1) {
+        const key = trimmed.slice(0, eqIdx).trim();
+        let val = trimmed.slice(eqIdx + 1).trim();
+        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+          val = val.slice(1, -1);
         }
+        envVars[key] = val;
       }
-    } catch (e) {
-      console.error("Error leyendo .env:", e);
     }
+    _envMemCache = { mtimeMs, vars: envVars };
+    return envVars;
+  } catch (e) {
+    console.error("Error leyendo .env:", e);
+    return {};
   }
-  return envVars;
 }
 
 function getConfig() {
@@ -202,13 +580,9 @@ function getConfig() {
     dniUsuario: envVars.DNI_USUARIO || envVars.DNI_SUBIDA || '',
     nombreUsuario: envVars.NOMBRE_USUARIO || envVars.USUARIO_SUBIDA || 'Paola Estévez'
   };
-  try {
-    if (fs.existsSync(CONFIG_FILE)) {
-      const jsonCfg = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8'));
-      Object.assign(defaultConfig, jsonCfg);
-    }
-  } catch (e) {
-    console.error("Error leyendo config:", e);
+  const jsonCfg = readJsonCached(CONFIG_FILE, null);
+  if (jsonCfg && typeof jsonCfg === 'object') {
+    Object.assign(defaultConfig, jsonCfg);
   }
   // .env tiene prioridad sobre config.json
   if (envVars.DNI_USUARIO !== undefined) defaultConfig.dniUsuario = String(envVars.DNI_USUARIO).trim();
@@ -221,20 +595,14 @@ function getConfig() {
 function saveConfig(cfg) {
   try {
     writeJsonAtomic(CONFIG_FILE, cfg);
+    invalidateDriveCaches();
   } catch (e) {
     console.error("Error guardando config:", e);
   }
 }
 
 function getRegistro() {
-  try {
-    if (fs.existsSync(REGISTRO_FILE)) {
-      return JSON.parse(fs.readFileSync(REGISTRO_FILE, 'utf-8'));
-    }
-  } catch (e) {
-    console.error("Error leyendo registro_subidos.json:", e);
-  }
-  return {};
+  return readJsonCached(REGISTRO_FILE, {});
 }
 
 function saveRegistro(registro) {
@@ -245,7 +613,7 @@ function saveRegistro(registro) {
   }
 }
 
-function listFilesRecursively(dir, extensions = ['.jpg', '.jpeg', '.png', '.pdf']) {
+function _scanFilesRecursivelyRaw(dir, extensions) {
   let results = [];
   try {
     if (!fs.existsSync(dir)) return results;
@@ -253,7 +621,7 @@ function listFilesRecursively(dir, extensions = ['.jpg', '.jpeg', '.png', '.pdf'
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
-        results = results.concat(listFilesRecursively(fullPath, extensions));
+        results = results.concat(_scanFilesRecursivelyRaw(fullPath, extensions));
       } else if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();
         if (extensions.includes(ext)) {
@@ -275,58 +643,90 @@ function listFilesRecursively(dir, extensions = ['.jpg', '.jpeg', '.png', '.pdf'
   return results;
 }
 
-function findCampaignFolder(basePath, campanaCode) {
-  if (!fs.existsSync(basePath)) return null;
+function listFilesRecursively(dir, extensions = ['.jpg', '.jpeg', '.png', '.pdf'], { bypassCache = false } = {}) {
+  const cacheKey = `${dir}|${extensions.join(',')}`;
+  const now = Date.now();
+  if (!bypassCache) {
+    const hit = _fsDirCache.get(cacheKey);
+    if (hit && (now - hit.ts) < FS_CACHE_TTL_MS) {
+      return hit.files;
+    }
+  }
+  const files = _scanFilesRecursivelyRaw(dir, extensions);
+  const byName = new Map();
+  for (const f of files) {
+    if (!byName.has(f.name)) byName.set(f.name, f);
+  }
+  _fsDirCache.set(cacheKey, { ts: now, files, byName });
+  return files;
+}
+
+function findFileInCampaignCached(dir, fileName) {
+  const cacheKey = `${dir}|.jpg,.jpeg,.png,.pdf`;
+  const now = Date.now();
+  let hit = _fsDirCache.get(cacheKey);
+  if (!hit || (now - hit.ts) >= FS_CACHE_TTL_MS) {
+    listFilesRecursively(dir);
+    hit = _fsDirCache.get(cacheKey);
+  }
+  return hit && hit.byName ? hit.byName.get(fileName) : null;
+}
+
+function findCampaignFolder(basePath, campanaCode, { bypassCache = false } = {}) {
   let normalizedCode = String(campanaCode).toUpperCase().trim();
   if (normalizedCode.startsWith('C')) normalizedCode = normalizedCode.substring(1);
+  const cacheKey = `${basePath}|${normalizedCode}`;
+  const now = Date.now();
+  if (!bypassCache) {
+    const hit = _campaignFolderCache.get(cacheKey);
+    if (hit && (now - hit.ts) < FS_CACHE_TTL_MS) {
+      return hit.folder;
+    }
+  }
+  if (!fs.existsSync(basePath)) return null;
   const codeWithC = 'C' + normalizedCode;
+  let found = null;
 
   try {
     const entries = fs.readdirSync(basePath, { withFileTypes: true });
-    // 1. Buscar en nivel raíz (ej: 1126 TOTAL o C1126 TOTAL)
     for (const entry of entries) {
       if (entry.isDirectory()) {
         const upper = entry.name.toUpperCase();
         if (upper.startsWith(normalizedCode) || upper.startsWith(codeWithC) || upper.includes(normalizedCode) || upper.includes(codeWithC)) {
-          return path.join(basePath, entry.name);
+          found = path.join(basePath, entry.name);
+          break;
         }
       }
     }
-    // 2. Buscar en subcarpetas de año (ej: 2025, 2024, etc.)
-    for (const entry of entries) {
-      if (entry.isDirectory() && /^(20\d\d|\d{4})$/.test(entry.name)) {
-        try {
-          const subPath = path.join(basePath, entry.name);
-          const subEntries = fs.readdirSync(subPath, { withFileTypes: true });
-          for (const sub of subEntries) {
-            if (sub.isDirectory()) {
-              const upperSub = sub.name.toUpperCase();
-              if (upperSub.startsWith(normalizedCode) || upperSub.startsWith(codeWithC) || upperSub.includes(normalizedCode) || upperSub.includes(codeWithC)) {
-                return path.join(subPath, sub.name);
+    if (!found) {
+      for (const entry of entries) {
+        if (entry.isDirectory() && /^(20\d\d|\d{4})$/.test(entry.name)) {
+          try {
+            const subPath = path.join(basePath, entry.name);
+            const subEntries = fs.readdirSync(subPath, { withFileTypes: true });
+            for (const sub of subEntries) {
+              if (sub.isDirectory()) {
+                const upperSub = sub.name.toUpperCase();
+                if (upperSub.startsWith(normalizedCode) || upperSub.startsWith(codeWithC) || upperSub.includes(normalizedCode) || upperSub.includes(codeWithC)) {
+                  found = path.join(subPath, sub.name);
+                  break;
+                }
               }
             }
-          }
-        } catch (_) {}
+            if (found) break;
+          } catch (_) {}
+        }
       }
     }
   } catch (e) {}
-  return null;
+
+  if (found) {
+    _campaignFolderCache.set(cacheKey, { ts: now, folder: found });
+  }
+  return found;
 }
 
-function getJsonBody(req) {
-  return new Promise((resolve, reject) => {
-    let body = '';
-    req.on('data', chunk => body += chunk);
-    req.on('end', () => {
-      try {
-        resolve(body ? JSON.parse(body) : {});
-      } catch (e) {
-        reject(e);
-      }
-    });
-    req.on('error', reject);
-  });
-}
+const getJsonBody = parseJsonBody;
 
 async function handleApiRequest(req, res, pathname, parsedUrl) {
   // Normalizar prefijo: acepta tanto /api/... como /comprobantes_v2/api/... y /comprobantes_para_web/api/...
@@ -342,8 +742,8 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id',
       'Access-Control-Max-Age': '86400'
     });
     res.end();
@@ -351,13 +751,33 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
   }
 
   const sendJson = (statusCode, data) => {
-    res.writeHead(statusCode, {
+    const payload = Buffer.from(JSON.stringify(data), 'utf-8');
+    const headers = {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization'
-    });
-    res.end(JSON.stringify(data));
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-user-id'
+    };
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (payload.length > 1024 && /\bgzip\b/i.test(acceptEnc)) {
+      zlib.gzip(payload, { level: zlib.constants.Z_BEST_SPEED }, (err, compressed) => {
+        if (!err && compressed) {
+          headers['Content-Encoding'] = 'gzip';
+          headers['Vary'] = 'Accept-Encoding';
+          headers['Content-Length'] = compressed.length;
+          res.writeHead(statusCode, headers);
+          res.end(compressed);
+        } else {
+          headers['Content-Length'] = payload.length;
+          res.writeHead(statusCode, headers);
+          res.end(payload);
+        }
+      });
+      return;
+    }
+    headers['Content-Length'] = payload.length;
+    res.writeHead(statusCode, headers);
+    res.end(payload);
   };
 
   // GET /api/config
@@ -483,47 +903,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     }
 
     try {
-      const entries = fs.readdirSync(cfg.driveBasePath, { withFileTypes: true });
-      const campanas = [];
-
-      for (const entry of entries) {
-        if (entry.isDirectory()) {
-          const match = entry.name.match(/\b(C?\d{4})\b/i);
-          if (match) {
-            let code = match[1].toUpperCase();
-            if (code.startsWith('C')) code = code.substring(1);
-            const fullPath = path.join(cfg.driveBasePath, entry.name);
-            campanas.push({
-              codigo: code,
-              carpeta: entry.name,
-              path: fullPath
-            });
-          } else if (/^(20\d\d|\d{4})$/.test(entry.name)) {
-            // Carpetas de año ej: 2025
-            try {
-              const subPath = path.join(cfg.driveBasePath, entry.name);
-              const subEntries = fs.readdirSync(subPath, { withFileTypes: true });
-              for (const sub of subEntries) {
-                if (sub.isDirectory()) {
-                  const subMatch = sub.name.match(/\b(C?\d{4})\b/i);
-                  if (subMatch) {
-                    let code = subMatch[1].toUpperCase();
-                    if (code.startsWith('C')) code = code.substring(1);
-                    campanas.push({
-                      codigo: code,
-                      carpeta: `${entry.name}/${sub.name}`,
-                      path: path.join(subPath, sub.name)
-                    });
-                  }
-                }
-              }
-            } catch (_) {}
-          }
-        }
-      }
-
-      // Ordenar por nnAA (mayor año y luego mayor campaña disponible)
-      campanas.sort(compareCampanasNnAA);
+      const campanas = listarCampanasDrive(cfg.driveBasePath);
       sendJson(200, { ok: true, campanas, basePath: cfg.driveBasePath });
       return true;
     } catch (err) {
@@ -541,8 +921,9 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       return true;
     }
 
+    invalidateDriveCaches();
     const cfg = getConfig();
-    const campaignFolder = findCampaignFolder(cfg.driveBasePath, campana);
+    const campaignFolder = findCampaignFolder(cfg.driveBasePath, campana, { bypassCache: true });
 
     if (!campaignFolder) {
       sendJson(404, {
@@ -552,7 +933,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       return true;
     }
 
-    const files = listFilesRecursively(campaignFolder);
+    const files = listFilesRecursively(campaignFolder, ['.jpg', '.jpeg', '.png', '.pdf'], { bypassCache: true });
     const registro = getRegistro();
     const registroCampana = registro[campana] || { archivos: {} };
     const destCache = getDestinatariosCache();
@@ -659,17 +1040,37 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       }
     }
 
-    // Backfill en memoria desde ocr_full_cache.json para entradas legacy sin codigoReferencia/fecha/realiza
+    // Backfill en memoria desde ocr_full_cache.json para entradas sin codigoReferencia/fecha válida/realiza/monto
+    const isFechaValidaCache = (fStr) => {
+      if (!fStr || typeof fStr !== 'string') return false;
+      const m = fStr.trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+      if (!m) return false;
+      const d = parseInt(m[1], 10), mo = parseInt(m[2], 10), y = parseInt(m[3], 10);
+      return d >= 1 && d <= 31 && mo >= 1 && mo <= 12 && y >= 2020 && y <= 2035;
+    };
     for (const f of files) {
       const c = destCache[f.name];
-      if (c && typeof c === 'object' && c.codigoReferencia === undefined) {
+      const fechaInvalida = c && typeof c === 'object' && !isFechaValidaCache(c.fecha);
+      if (c && typeof c === 'object' && (c.codigoReferencia === undefined || fechaInvalida || !c.realiza || !c.monto)) {
         const ocrEntry = ocrFullCache[f.name];
         if (ocrEntry && ocrEntry.rawText) {
           const fields = extractAllReceiptFields(ocrEntry.rawText);
-          c.codigoReferencia = fields.codigoReferencia || '';
-          if (!c.fecha) c.fecha = fields.fecha || '';
-          if (!c.realiza) c.realiza = fields.realiza || '';
-          destCacheDirty = true;
+          if (c.codigoReferencia === undefined) {
+            c.codigoReferencia = fields.codigoReferencia || '';
+            destCacheDirty = true;
+          }
+          if (fechaInvalida && fields.fecha && isFechaValidaCache(fields.fecha)) {
+            c.fecha = fields.fecha;
+            destCacheDirty = true;
+          }
+          if (!c.realiza && fields.realiza) {
+            c.realiza = fields.realiza;
+            destCacheDirty = true;
+          }
+          if (!c.monto && fields.monto) {
+            c.monto = fields.monto;
+            destCacheDirty = true;
+          }
         }
       }
     }
@@ -728,11 +1129,14 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
           `SELECT cc.archivo
            FROM comprobantes_manuales cm
            JOIN comprobantes_carpeta cc ON cc.id_compr_carpeta = cm.id_compr_carpeta
-           WHERE cm.campana = $1 AND cm.estado = 'activo'`,
+           WHERE cm.campana = $1 AND cm.estado = 'activo' AND cc.en_drive = true`,
           [campana]
         );
         for (const r of resManuales.rows) {
-          if (r.archivo) registradosManualesSet.add(r.archivo);
+          if (r.archivo) {
+            registradosManualesSet.add(r.archivo);
+            registradosManualesSet.add(path.basename(r.archivo));
+          }
         }
       } catch (errManuales) {
         console.warn('Error consultando comprobantes_manuales:', errManuales.message);
@@ -788,11 +1192,83 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         fecha: fecha,
         realiza: realiza,
         estado: estaVerificado ? 'VERIFICADO' : (yaSubido ? 'SUBIDO' : 'PENDIENTE'),
-        registradoManual: registradosManualesSet.has(f.name),
+        registradoManual: registradosManualesSet.has(relPath) || registradosManualesSet.has(f.name),
         subidoInfo: yaSubidoInfo || null,
         verificadoInfo: verificadoInfo
       };
     });
+
+    // Estado de pedido por cliente en la campaña (verde = en pedidos, naranja = solo en borradores, rojo = sin pedido)
+    const pedidosSet = new Set();
+    const borradoresSet = new Set();
+    if (db) {
+      try {
+        const resPed = await db.query(
+          "SELECT UPPER(TRIM(nombre)) AS cli FROM pedidos.pedidos WHERE campana = $1 AND estado = 'activo'",
+          [campana]
+        );
+        for (const r of resPed.rows) {
+          if (r.cli) pedidosSet.add(r.cli);
+        }
+      } catch (_) {}
+      if (pedidosSet.size === 0) {
+        try {
+          const campNorm = normalizarCampanaEntrega(campana);
+          const matchArchivo = campNorm
+            ? listarArchivosGerenciaOriginal().find(item => item.campana === campNorm)
+            : null;
+          if (matchArchivo && fs.existsSync(matchArchivo.fullPath)) {
+            const { pedidos: pedsExcel } = parsearGerenciaOriginal(matchArchivo.fullPath, campNorm);
+            for (const p of pedsExcel) {
+              const cli = String(p.cliente || '').trim().toUpperCase();
+              if (cli) pedidosSet.add(cli);
+            }
+          }
+        } catch (_) {}
+      }
+      try {
+        const resBor = await db.query(
+          "SELECT UPPER(TRIM(cliente)) AS cli FROM pedidos.borradores WHERE estado = 'activo'"
+        );
+        for (const r of resBor.rows) {
+          if (r.cli) borradoresSet.add(r.cli);
+        }
+      } catch (_) {}
+    }
+    const normTokens = (str) => String(str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .split(/[^A-Z0-9]+/)
+      .filter(t => t.length >= 2);
+
+    for (const item of listado) {
+      const cliNorm = String(item.cliente || '').trim().toUpperCase();
+      if (cliNorm && pedidosSet.has(cliNorm)) {
+        item.estadoPedido = 'verde';
+      } else {
+        const tokensCli = normTokens(cliNorm);
+        let parecido = null;
+        if (tokensCli.length >= 2) {
+          for (const pedName of pedidosSet) {
+            const tokensPed = normTokens(pedName);
+            const matches = tokensCli.filter(t => tokensPed.includes(t));
+            if (matches.length >= 2 && (matches.length === tokensCli.length || matches.length >= 2)) {
+              parecido = pedName;
+              break;
+            }
+          }
+        }
+        if (parecido) {
+          item.estadoPedido = 'azul';
+          item.pedidoParecido = parecido;
+        } else if (cliNorm && borradoresSet.has(cliNorm)) {
+          item.estadoPedido = 'naranja';
+        } else {
+          item.estadoPedido = 'rojo';
+        }
+      }
+    }
 
     // Detección preventiva de duplicados por codigoReferencia dentro de la campaña y contra subidos previos
     const refToFiles = new Map();
@@ -912,6 +1388,123 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     }
   }
 
+  // GET /api/resumen-actividad (solo última semana/campaña con carpeta)
+  if (apiPath === '/api/resumen-actividad' && req.method === 'GET') {
+    if (!db) {
+      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+      return true;
+    }
+    try {
+      const ultimaCampana = obtenerUltimaCampanaCarpeta();
+      if (!ultimaCampana) {
+        sendJson(200, {
+          ok: true,
+          campana: null,
+          pedidos_sin_sena: [],
+          comprobantes_sin_pedido: []
+        });
+        return true;
+      }
+
+      const [resPedidosDb, resComprobantesDb] = await Promise.all([
+        db.query(
+          `SELECT campana, nombre
+           FROM pedidos.pedidos
+           WHERE estado = 'activo'
+             AND REGEXP_REPLACE(UPPER(campana), '^C', '') = $1
+           ORDER BY nombre ASC`,
+          [ultimaCampana]
+        ),
+        db.query(
+          `SELECT id_compr_manual, campana, fecha, nombre, importe, destino
+           FROM comprobantes_manuales
+           WHERE estado = 'activo'
+             AND REGEXP_REPLACE(UPPER(campana), '^C', '') = $1
+           ORDER BY fecha DESC NULLS LAST, nombre ASC`,
+          [ultimaCampana]
+        )
+      ]);
+
+      let pedidosCampana = resPedidosDb.rows.map(r => ({
+        campana: ultimaCampana,
+        nombre: r.nombre
+      }));
+
+      // Fallback al Excel *Gerencia_Original* si la campaña aún no está en pedidos.pedidos
+      if (pedidosCampana.length === 0) {
+        try {
+          const matchArchivo = listarArchivosGerenciaOriginal().find(item => item.campana === ultimaCampana);
+          if (matchArchivo && fs.existsSync(matchArchivo.fullPath)) {
+            const { pedidos: pedsExcel } = parsearGerenciaOriginal(matchArchivo.fullPath, ultimaCampana);
+            pedidosCampana = pedsExcel
+              .filter(p => p.cliente)
+              .map(p => ({ campana: ultimaCampana, nombre: p.cliente }))
+              .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+          }
+        } catch (_) {}
+      }
+
+      const comprobantesCampana = resComprobantesDb.rows;
+
+      const pedidosSinSena = pedidosCampana.filter(
+        p => !comprobantesCampana.some(c => nombresCoinciden(p.nombre, c.nombre))
+      );
+
+      const comprobantesSinPedido = comprobantesCampana.filter(
+        c => !pedidosCampana.some(p => nombresCoinciden(c.nombre, p.nombre))
+      );
+
+      sendJson(200, {
+        ok: true,
+        campana: ultimaCampana,
+        pedidos_sin_sena: pedidosSinSena,
+        comprobantes_sin_pedido: comprobantesSinPedido
+      });
+      return true;
+    } catch (err) {
+      console.warn('Error consultando resumen de actividad:', err.message);
+      sendJson(500, { ok: false, error: 'Error al consultar resumen de actividad' });
+      return true;
+    }
+  }
+
+  // GET /api/viacargo-track?guia=...
+  if (apiPath === '/api/viacargo-track' && req.method === 'GET') {
+    const guia = (parsedUrl.searchParams.get('guia') || '').trim();
+    if (!guia) {
+      sendJson(400, { success: false, error: "Debe especificar el parámetro 'guia'." });
+      return true;
+    }
+    const { execFile } = require('child_process');
+    const pyCode = [
+      'import sys, json',
+      'sys.path.insert(0, r"C:\\TGPN\\via-cargo")',
+      'from viacargo.client import ViaCargoClient',
+      'from viacargo.models import ShipmentDetails',
+      'guia = sys.argv[1]',
+      'client = ViaCargoClient()',
+      'data = client.track(guia)',
+      'if not data:',
+      '    print(json.dumps({"success": False, "error": f"No se encontró información para la guía {guia}."}))',
+      'else:',
+      '    s = ShipmentDetails.from_dict(data)',
+      '    print(json.dumps({"success": True, "data": s.to_dict()}))'
+    ].join('\n');
+    execFile('python', ['-c', pyCode, guia], { timeout: 25000, maxBuffer: 2 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        sendJson(500, { success: false, error: (stderr || err.message || 'Error consultando Via Cargo').trim() });
+        return;
+      }
+      try {
+        const parsed = JSON.parse((stdout || '').trim());
+        sendJson(parsed.success ? 200 : 404, parsed);
+      } catch (parseErr) {
+        sendJson(500, { success: false, error: 'Respuesta inválida del módulo Via Cargo' });
+      }
+    });
+    return true;
+  }
+
   // GET /api/comprobantes-ocr (consultar lecturas OCR/PDF de comprobantes_ocr en PostgreSQL)
   if (apiPath === '/api/comprobantes-ocr' && req.method === 'GET') {
     const campana = (parsedUrl.searchParams.get('campana') || '').toUpperCase().trim().replace(/^C/, '');
@@ -940,44 +1533,6 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     }
     sendJson(503, { ok: false, error: 'Base de datos no disponible' });
     return true;
-  }
-
-  // GET /api/comprobantes-sin-pedido
-  if (apiPath === '/api/comprobantes-sin-pedido' && req.method === 'GET') {
-    if (!db) {
-      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
-      return true;
-    }
-    try {
-      const rawCampana = (parsedUrl.searchParams.get('campana') || '').trim().toUpperCase();
-      const campana = rawCampana.replace(/^C/, '');
-      const params = [];
-      let campanaFilter = '';
-      if (campana) {
-        params.push(campana);
-        campanaFilter = `AND REGEXP_REPLACE(UPPER(cm.campana), '^C', '') = $1`;
-      }
-      const sql = `
-        SELECT cm.id_compr_manual, cm.campana, cm.fecha, cm.hora, cm.nombre, cm.importe, cm.destino, cm.lider, cm.observaciones
-        FROM comprobantes_manuales cm
-        WHERE cm.estado = 'activo'
-          ${campanaFilter}
-          AND NOT EXISTS (
-            SELECT 1 FROM pedidos.pedidos p
-            WHERE p.estado = 'activo'
-              AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(cm.campana), '^C', '')
-              AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(cm.nombre))
-          )
-        ORDER BY cm.campana DESC, cm.fecha DESC, cm.nombre ASC
-      `;
-      const resDb = await db.query(sql, params);
-      sendJson(200, { ok: true, comprobantes: resDb.rows, total: resDb.rows.length });
-      return true;
-    } catch (err) {
-      console.warn('Error consultando comprobantes sin pedido:', err.message);
-      sendJson(500, { ok: false, error: 'Error al consultar comprobantes sin pedido' });
-      return true;
-    }
   }
 
   // GET /api/comprobantes-portal (consultar comprobantes subidos o consultados del portal Perla Negra)
@@ -1015,46 +1570,9 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     return true;
   }
 
-  // GET /api/comprobantes-sin-pedido
-  if (apiPath === '/api/comprobantes-sin-pedido' && req.method === 'GET') {
-    if (!db) {
-      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
-      return true;
-    }
-    try {
-      const rawCampana = (parsedUrl.searchParams.get('campana') || '').trim().toUpperCase();
-      const campana = rawCampana.replace(/^C/, '');
-      const params = [];
-      let campanaFilter = '';
-      if (campana) {
-        params.push(campana);
-        campanaFilter = `AND REGEXP_REPLACE(UPPER(cm.campana), '^C', '') = $1`;
-      }
-      const sql = `
-        SELECT cm.id_compr_manual, cm.campana, cm.fecha, cm.hora, cm.nombre, cm.importe, cm.destino, cm.lider, cm.observaciones
-        FROM comprobantes_manuales cm
-        WHERE cm.estado = 'activo'
-          ${campanaFilter}
-          AND NOT EXISTS (
-            SELECT 1 FROM pedidos.pedidos p
-            WHERE p.estado = 'activo'
-              AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(cm.campana), '^C', '')
-              AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(cm.nombre))
-          )
-        ORDER BY cm.campana DESC, cm.fecha DESC, cm.nombre ASC
-      `;
-      const resDb = await db.query(sql, params);
-      sendJson(200, { ok: true, comprobantes: resDb.rows, total: resDb.rows.length });
-      return true;
-    } catch (err) {
-      console.warn('Error consultando comprobantes sin pedido:', err.message);
-      sendJson(500, { ok: false, error: 'Error al consultar comprobantes sin pedido' });
-      return true;
-    }
-  }
-
   // POST /api/sincronizar-comprobantes-carpeta (llenar/sincronizar comprobantes_carpeta desde Drive)
   if (apiPath === '/api/sincronizar-comprobantes-carpeta' && req.method === 'POST') {
+    invalidateDriveCaches();
     let campana = (parsedUrl.searchParams.get('campana') || '').toUpperCase().trim();
     if (!campana) {
       const b = await getJsonBody(req);
@@ -1091,11 +1609,21 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       return true;
     }
 
-    const files = listFilesRecursively(campaignFolder);
-    const targetFile = files.find(f => f.name === archivo);
+    const targetFile = findFileInCampaignCached(campaignFolder, archivo);
     if (!targetFile || !fs.existsSync(targetFile.fullPath)) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('Archivo no encontrado');
+      return true;
+    }
+
+    const etag = `W/"${targetFile.size}-${targetFile.mtime ? new Date(targetFile.mtime).getTime() : 0}"`;
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, {
+        'ETag': etag,
+        'Cache-Control': 'public, max-age=3600',
+        'Access-Control-Allow-Origin': '*'
+      });
+      res.end();
       return true;
     }
 
@@ -1104,6 +1632,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
 
     res.writeHead(200, {
       'Content-Type': contentType,
+      'ETag': etag,
       'Cache-Control': 'public, max-age=3600',
       'Access-Control-Allow-Origin': '*'
     });
@@ -1429,6 +1958,891 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     return true;
   }
 
+  // ========================================================
+  // MÓDULO BORRADORES DE PEDIDOS (pedidos.borradores)
+  // ========================================================
+
+  // GET /api/borradores
+  if (apiPath === '/api/borradores' && req.method === 'GET') {
+    if (!db) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: 'Base de datos no disponible' }));
+      return true;
+    }
+    try {
+      const q = (parsedUrl.searchParams.get('q') || '').trim();
+      const campana = (parsedUrl.searchParams.get('campana') || '').trim();
+      const id = (parsedUrl.searchParams.get('id') || '').trim();
+      const conditions = [`estado = 'activo'`];
+      const params = [];
+
+      if (id) {
+        params.push(parseInt(id, 10));
+        conditions.push(`id_borrador = $${params.length}`);
+      }
+      if (campana) {
+        params.push(campana);
+        conditions.push(`campana = $${params.length}`);
+      }
+      if (q) {
+        params.push(`%${q}%`);
+        conditions.push(`(cliente ILIKE $${params.length} OR campana ILIKE $${params.length})`);
+      }
+
+      const sql = `
+        SELECT id_borrador, id_usuario, usuario_nombre, cliente, campana, datos, estado, created_at, updated_at
+        FROM pedidos.borradores
+        WHERE ${conditions.join(' AND ')}
+        ORDER BY updated_at DESC, id_borrador DESC
+      `;
+      const result = await db.query(sql, params);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: true, borradores: result.rows }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+    return true;
+  }
+
+  // GET /api/borradores/check-existente
+  if (apiPath === '/api/borradores/check-existente' && req.method === 'GET') {
+    if (!db) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ existe: false }));
+      return true;
+    }
+    try {
+      const cliente = (parsedUrl.searchParams.get('cliente') || '').trim();
+      const campana = (parsedUrl.searchParams.get('campana') || '').trim();
+      if (!cliente || !campana) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ existe: false }));
+        return true;
+      }
+      const result = await db.query(
+        `SELECT id_borrador, cliente, campana, updated_at FROM pedidos.borradores WHERE LOWER(cliente) = LOWER($1) AND campana = $2 AND estado = 'activo' LIMIT 1`,
+        [cliente, campana]
+      );
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({
+        existe: result.rows.length > 0,
+        borrador: result.rows[0] || null
+      }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ existe: false, error: err.message }));
+    }
+    return true;
+  }
+
+  // GET /api/borradores/clientes-autocomplete
+  if (apiPath === '/api/borradores/clientes-autocomplete' && req.method === 'GET') {
+    if (!db) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify([]));
+      return true;
+    }
+    try {
+      const term = (parsedUrl.searchParams.get('term') || '').trim();
+      if (term.length < 2) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify([]));
+        return true;
+      }
+      const result = await db.query(
+        `SELECT nombre, nro_cliente FROM public.clientes WHERE nombre ILIKE $1 OR CAST(nro_cliente AS TEXT) ILIKE $1 ORDER BY nombre ASC LIMIT 15`,
+        [`%${term}%`]
+      );
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify(result.rows));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify([]));
+    }
+    return true;
+  }
+
+  // GET /api/borradores/check-cliente
+  if (apiPath === '/api/borradores/check-cliente' && req.method === 'GET') {
+    if (!db) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ existe: true }));
+      return true;
+    }
+    try {
+      const nombre = (parsedUrl.searchParams.get('nombre') || '').trim();
+      if (!nombre) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ existe: false }));
+        return true;
+      }
+      const result = await db.query(
+        `SELECT 1 FROM public.clientes WHERE LOWER(nombre) = LOWER($1) LIMIT 1`,
+        [nombre]
+      );
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ existe: result.rows.length > 0 }));
+    } catch (err) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ existe: false }));
+    }
+    return true;
+  }
+
+  // GET /api/borradores/productos-autocomplete
+  if (apiPath === '/api/borradores/productos-autocomplete' && req.method === 'GET') {
+    if (!db) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify([]));
+      return true;
+    }
+    try {
+      const term = (parsedUrl.searchParams.get('term') || '').trim();
+      if (term.length < 2) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify([]));
+        return true;
+      }
+      const result = await db.query(
+        `SELECT codigo, descripcion, precio
+         FROM pedidos.catalogo_descripcion
+         WHERE codigo ILIKE $1 OR descripcion ILIKE $1
+         ORDER BY CASE WHEN codigo ILIKE $2 THEN 1 ELSE 2 END, codigo ASC
+         LIMIT 15`,
+        [`%${term}%`, `${term}%`]
+      );
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify(result.rows));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify([]));
+    }
+    return true;
+  }
+
+  // GET /api/borradores/producto
+  if (apiPath === '/api/borradores/producto' && req.method === 'GET') {
+    if (!db) {
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false }));
+      return true;
+    }
+    try {
+      const codigo = (parsedUrl.searchParams.get('codigo') || '').trim();
+      const result = await db.query(
+        `SELECT codigo, descripcion, precio FROM pedidos.catalogo_descripcion WHERE LOWER(codigo) = LOWER($1) LIMIT 1`,
+        [codigo]
+      );
+      if (result.rows.length === 0) {
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ ok: false, error: 'Producto no encontrado' }));
+      } else {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ ok: true, producto: result.rows[0] }));
+      }
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+    return true;
+  }
+
+  // POST /api/borradores
+  if (apiPath === '/api/borradores' && req.method === 'POST') {
+    if (!db) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: 'Base de datos no disponible' }));
+      return true;
+    }
+    try {
+      const body = await parseJsonBody(req);
+      const idBorrador = body.id ? parseInt(body.id, 10) : null;
+      const cliente = (body.cliente || '').trim();
+      const campana = (body.campana || '').trim();
+      const items = Array.isArray(body.items) ? body.items : [];
+      const usuarioNombre = (body.usuario_nombre || 'Paola Estévez').trim();
+
+      if (!cliente || !campana || items.length === 0) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ ok: false, error: 'Faltan datos obligatorios (cliente, campaña o productos).' }));
+        return true;
+      }
+
+      const jsonDatos = JSON.stringify(items);
+      let savedId = idBorrador;
+
+      if (idBorrador) {
+        const upd = await db.query(
+          `UPDATE pedidos.borradores SET cliente = $1, campana = $2, datos = $3::jsonb, usuario_nombre = $4, updated_at = CURRENT_TIMESTAMP WHERE id_borrador = $5 RETURNING id_borrador`,
+          [cliente, campana, jsonDatos, usuarioNombre, idBorrador]
+        );
+        if (upd.rows.length === 0) {
+          res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          res.end(JSON.stringify({ ok: false, error: 'Borrador no encontrado' }));
+          return true;
+        }
+      } else {
+        const ins = await db.query(
+          `INSERT INTO pedidos.borradores (usuario_nombre, cliente, campana, datos) VALUES ($1, $2, $3, $4::jsonb) RETURNING id_borrador`,
+          [usuarioNombre, cliente, campana, jsonDatos]
+        );
+        savedId = ins.rows[0].id_borrador;
+      }
+
+      await db.query(
+        `INSERT INTO pedidos.borradores_log (id_borrador, datos) VALUES ($1, $2::jsonb)`,
+        [savedId, jsonDatos]
+      );
+
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: true, id_borrador: savedId }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+    return true;
+  }
+
+  // PATCH /api/borradores/estado
+  if (apiPath === '/api/borradores/estado' && req.method === 'PATCH') {
+    if (!db) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: 'Base de datos no disponible' }));
+      return true;
+    }
+    try {
+      const body = await parseJsonBody(req);
+      const idBorrador = parseInt(body.id_borrador, 10);
+      const estado = body.estado === 'inactivo' ? 'inactivo' : 'activo';
+      if (!idBorrador) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ ok: false, error: 'id_borrador requerido' }));
+        return true;
+      }
+      await db.query(
+        `UPDATE pedidos.borradores SET estado = $1, updated_at = CURRENT_TIMESTAMP WHERE id_borrador = $2`,
+        [estado, idBorrador]
+      );
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: true }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+    return true;
+  }
+
+  // GET /api/personas/cumpleanos?mes=...
+  if (apiPath === '/api/personas/cumpleanos' && req.method === 'GET') {
+    if (!db) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: 'Base de datos no disponible' }));
+      return true;
+    }
+    try {
+      const hoy = new Date();
+      const mes = parseInt(parsedUrl.searchParams.get('mes') || (hoy.getMonth() + 1), 10);
+      const diaHoy = hoy.getDate();
+
+      const result = await db.query(
+        `SELECT id, nro_cliente, nombre, telefono, fecha_nacimiento,
+                EXTRACT(DAY FROM fecha_nacimiento)::int AS dia,
+                EXTRACT(MONTH FROM fecha_nacimiento)::int AS mes
+         FROM public.clientes
+         WHERE fecha_nacimiento IS NOT NULL
+           AND EXTRACT(MONTH FROM fecha_nacimiento) = $1`,
+        [mes]
+      );
+
+      const rows = result.rows.map(r => {
+        const diff = r.dia - diaHoy;
+        const esHoy = (mes === (hoy.getMonth() + 1)) && diff === 0;
+        const enProximos5 = (mes === (hoy.getMonth() + 1)) && diff >= 0 && diff <= 5;
+        return {
+          ...r,
+          dias_restantes: diff,
+          es_hoy: esHoy,
+          en_proximos_5: enProximos5
+        };
+      });
+
+      rows.sort((a, b) => {
+        if (a.en_proximos_5 && !b.en_proximos_5) return -1;
+        if (!a.en_proximos_5 && b.en_proximos_5) return 1;
+        if (a.en_proximos_5 && b.en_proximos_5) return a.dias_restantes - b.dias_restantes;
+        return a.dia - b.dia;
+      });
+
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: true, mes, dia_hoy: diaHoy, cumpleanos: rows }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+    return true;
+  }
+
+  // ========================================================
+  // MÓDULO UNIDADES AL 50% (pedidos.unidades_50)
+  // ========================================================
+
+  // GET /api/unidades-50
+  if (apiPath === '/api/unidades-50' && req.method === 'GET') {
+    if (!db) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: 'Base de datos no disponible' }));
+      return true;
+    }
+    try {
+      const q = (parsedUrl.searchParams.get('q') || '').trim();
+      const campana = (parsedUrl.searchParams.get('campana') || '').trim();
+      const id = (parsedUrl.searchParams.get('id') || '').trim();
+      const conditions = [`estado = 'activo'`];
+      const params = [];
+
+      if (id) {
+        params.push(parseInt(id, 10));
+        conditions.push(`id_unidad_50 = $${params.length}`);
+      }
+      if (campana) {
+        params.push(campana);
+        conditions.push(`campana = $${params.length}`);
+      }
+      if (q) {
+        params.push(`%${q}%`);
+        conditions.push(`(cliente ILIKE $${params.length} OR en_pedido_de ILIKE $${params.length} OR campana ILIKE $${params.length})`);
+      }
+
+      const sql = `
+        SELECT id_unidad_50, usuario_nombre, cliente, en_pedido_de, campana, datos, estado, created_at, updated_at
+        FROM pedidos.unidades_50
+        WHERE ${conditions.join(' AND ')}
+        ORDER BY updated_at DESC, id_unidad_50 DESC
+      `;
+      const result = await db.query(sql, params);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: true, registros: result.rows }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+    return true;
+  }
+
+  // GET /api/unidades-50/check-existente
+  if (apiPath === '/api/unidades-50/check-existente' && req.method === 'GET') {
+    if (!db) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ existe: false }));
+      return true;
+    }
+    try {
+      const cliente = (parsedUrl.searchParams.get('cliente') || '').trim();
+      const enPedidoDe = (parsedUrl.searchParams.get('en_pedido_de') || '').trim();
+      const campana = (parsedUrl.searchParams.get('campana') || '').trim();
+      if (!cliente || !enPedidoDe || !campana) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ existe: false }));
+        return true;
+      }
+      const result = await db.query(
+        `SELECT id_unidad_50, cliente, en_pedido_de, campana, updated_at
+         FROM pedidos.unidades_50
+         WHERE LOWER(cliente) = LOWER($1) AND LOWER(en_pedido_de) = LOWER($2) AND campana = $3 AND estado = 'activo'
+         LIMIT 1`,
+        [cliente, enPedidoDe, campana]
+      );
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({
+        existe: result.rows.length > 0,
+        registro: result.rows[0] || null
+      }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ existe: false, error: err.message }));
+    }
+    return true;
+  }
+
+  // POST /api/unidades-50
+  if (apiPath === '/api/unidades-50' && req.method === 'POST') {
+    if (!db) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: 'Base de datos no disponible' }));
+      return true;
+    }
+    try {
+      const body = await parseJsonBody(req);
+      const idUnidad50 = body.id ? parseInt(body.id, 10) : null;
+      const cliente = (body.cliente || '').trim();
+      const enPedidoDe = (body.en_pedido_de || '').trim();
+      const campana = (body.campana || '').trim();
+      const items = Array.isArray(body.items) ? body.items : [];
+      const usuarioNombre = (body.usuario_nombre || 'Paola Estévez').trim();
+
+      if (!cliente || !enPedidoDe || !campana || items.length === 0) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ ok: false, error: 'Faltan datos obligatorios (cliente, en el pedido de, campaña o productos).' }));
+        return true;
+      }
+
+      const jsonDatos = JSON.stringify(items);
+      let savedId = idUnidad50;
+
+      if (idUnidad50) {
+        const upd = await db.query(
+          `UPDATE pedidos.unidades_50
+           SET cliente = $1, en_pedido_de = $2, campana = $3, datos = $4::jsonb, usuario_nombre = $5, updated_at = CURRENT_TIMESTAMP
+           WHERE id_unidad_50 = $6
+           RETURNING id_unidad_50`,
+          [cliente, enPedidoDe, campana, jsonDatos, usuarioNombre, idUnidad50]
+        );
+        if (upd.rows.length === 0) {
+          res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+          res.end(JSON.stringify({ ok: false, error: 'Registro no encontrado' }));
+          return true;
+        }
+      } else {
+        const ins = await db.query(
+          `INSERT INTO pedidos.unidades_50 (usuario_nombre, cliente, en_pedido_de, campana, datos)
+           VALUES ($1, $2, $3, $4, $5::jsonb)
+           RETURNING id_unidad_50`,
+          [usuarioNombre, cliente, enPedidoDe, campana, jsonDatos]
+        );
+        savedId = ins.rows[0].id_unidad_50;
+      }
+
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: true, id_unidad_50: savedId }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+    return true;
+  }
+
+  // PATCH /api/unidades-50/estado
+  if (apiPath === '/api/unidades-50/estado' && req.method === 'PATCH') {
+    if (!db) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: 'Base de datos no disponible' }));
+      return true;
+    }
+    try {
+      const body = await parseJsonBody(req);
+      const idUnidad50 = parseInt(body.id_unidad_50, 10);
+      const estado = body.estado === 'inactivo' ? 'inactivo' : 'activo';
+      if (!idUnidad50) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ ok: false, error: 'id_unidad_50 requerido' }));
+        return true;
+      }
+      await db.query(
+        `UPDATE pedidos.unidades_50 SET estado = $1, updated_at = CURRENT_TIMESTAMP WHERE id_unidad_50 = $2`,
+        [estado, idUnidad50]
+      );
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: true }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+    return true;
+  }
+
+  // GET /api/logistica/datos-envio?q=...
+  if (apiPath === '/api/logistica/datos-envio' && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const q = (parsedUrl.searchParams.get('q') || '').trim();
+      const resDb = q
+        ? await db.query('SELECT id_datos_envio, nombre, provincia, localidad, sucursal FROM logistica.datos_envio WHERE nombre ILIKE $1 ORDER BY nombre LIMIT 30', [`%${q}%`])
+        : await db.query('SELECT id_datos_envio, nombre, provincia, localidad, sucursal FROM logistica.datos_envio ORDER BY nombre LIMIT 30');
+      sendJson(200, { ok: true, datos: resDb.rows });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // PUT /api/logistica/datos-envio
+  if (apiPath === '/api/logistica/datos-envio' && req.method === 'PUT') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const body = await getJsonBody(req);
+      const { id_datos_envio, nombre, provincia, localidad, sucursal } = body;
+      if (!id_datos_envio) {
+        sendJson(400, { ok: false, error: 'id_datos_envio requerido' });
+        return true;
+      }
+      const resDb = await db.query(
+        'UPDATE logistica.datos_envio SET nombre = $1, provincia = $2, localidad = $3, sucursal = $4 WHERE id_datos_envio = $5 RETURNING *',
+        [String(nombre || '').trim(), String(provincia || '').trim(), String(localidad || '').trim(), String(sucursal || '').trim(), id_datos_envio]
+      );
+      sendJson(200, { ok: true, registro: resDb.rows[0] });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // GET /api/logistica/precios-envio
+  if (apiPath === '/api/logistica/precios-envio' && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const resDb = await db.query('SELECT id_precio_envio, zona, precio FROM logistica.precios_envio ORDER BY zona');
+      sendJson(200, { ok: true, precios: resDb.rows });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // PUT /api/logistica/precios-envio (solo Admin)
+  if (apiPath === '/api/logistica/precios-envio' && req.method === 'PUT') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const userId = req.headers['x-user-id'];
+      if (userId) {
+        const uRes = await db.query('SELECT rol FROM gestion.usuarios WHERE id = $1', [userId]);
+        const rol = String(uRes.rows[0]?.rol || '').toLowerCase();
+        if (rol !== 'admin') {
+          sendJson(403, { ok: false, error: 'Solo los administradores pueden modificar precios' });
+          return true;
+        }
+      }
+      const body = await getJsonBody(req);
+      const { id_precio_envio, precio } = body;
+      if (!id_precio_envio || isNaN(Number(precio))) {
+        sendJson(400, { ok: false, error: 'id_precio_envio y precio numérico requeridos' });
+        return true;
+      }
+      const resDb = await db.query(
+        'UPDATE logistica.precios_envio SET precio = $1 WHERE id_precio_envio = $2 RETURNING *',
+        [Number(precio), id_precio_envio]
+      );
+      sendJson(200, { ok: true, registro: resDb.rows[0] });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // GET /api/logistica/pdf-correo?campana=1126
+  if (apiPath === '/api/logistica/pdf-correo' && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const campana = (parsedUrl.searchParams.get('campana') || '1126').trim();
+      const resDb = await db.query(
+        'SELECT * FROM logistica.pdf_correo WHERE campana = $1 ORDER BY archivo, pagina',
+        [campana]
+      );
+      sendJson(200, { ok: true, campana, registros: resDb.rows });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // POST /api/logistica/escanear-pdf-correo
+  if (apiPath === '/api/logistica/escanear-pdf-correo' && req.method === 'POST') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const { PDFParse } = require('pdf-parse');
+      const campana = '1126';
+      const dirPath = 'G:\\.shortcut-targets-by-id\\1TCwvDPYSvp6HJ_dn2uIPsV0AOxMGJPTA\\271026 Perla Negra\\05 ENVÍOS\\1126';
+      if (!fs.existsSync(dirPath)) {
+        sendJson(404, { ok: false, error: `No se encontró la carpeta: ${dirPath}` });
+        return true;
+      }
+      const files = fs.readdirSync(dirPath).filter(f => f.toLowerCase().endsWith('.pdf'));
+      let procesados = 0;
+
+      for (const file of files) {
+        const buf = fs.readFileSync(path.join(dirPath, file));
+        const parser = new PDFParse(new Uint8Array(buf));
+        const result = await parser.getText();
+        const pages = Array.isArray(result.pages) && result.pages.length > 0
+          ? result.pages.map(p => p.text || '')
+          : String(result.text || '').split(/\f/).filter(t => t.trim());
+
+        for (let idx = 0; idx < pages.length; idx++) {
+          const raw = pages[idx] || '';
+          const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+
+          let remitente = '';
+          const remIdx = lines.findIndex(l => /^REMITENTE$/i.test(l));
+          if (remIdx >= 0 && lines[remIdx + 1]) remitente = lines[remIdx + 1];
+
+          const tnMatch = raw.match(/\bTN\s+([A-Z0-9]+)/i);
+          const tn = tnMatch ? tnMatch[1].trim() : '';
+
+          const ttMatch = raw.match(/\bT\s*&\s*T\s*:?\s*((?=.*\d)[A-Z0-9]{8,})/i) || raw.match(/\b([A-Z]{2}\d{9}[A-Z]{2})\b/);
+          const tt = ttMatch ? ttMatch[1].trim().toUpperCase() : '';
+
+          let destinatario = '', direccion = '', codigo_postal = '', sucursal = '', provincia = '';
+          const destIdx = lines.findIndex(l => /^DESTINATARIO$/i.test(l));
+          if (destIdx >= 0) {
+            destinatario = (lines[destIdx + 1] || '').trim().toUpperCase();
+            direccion = lines[destIdx + 2] || '';
+            const cpLineIdx = lines.findIndex((l, i) => i > destIdx && /^CP\s*:/i.test(l));
+            if (cpLineIdx >= 0) {
+              codigo_postal = lines[cpLineIdx].replace(/^CP\s*:\s*/i, '').trim();
+              sucursal = lines[cpLineIdx + 1] || '';
+              provincia = lines[cpLineIdx + 2] || '';
+            }
+          }
+
+          await db.query(
+            `INSERT INTO logistica.pdf_correo
+              (campana, archivo, pagina, remitente, destinatario, direccion, codigo_postal, sucursal, provincia, tn, tt)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+             ON CONFLICT (campana, archivo, pagina) DO UPDATE SET
+               remitente = EXCLUDED.remitente,
+               destinatario = EXCLUDED.destinatario,
+               direccion = EXCLUDED.direccion,
+               codigo_postal = EXCLUDED.codigo_postal,
+               sucursal = EXCLUDED.sucursal,
+               provincia = EXCLUDED.provincia,
+               tn = EXCLUDED.tn,
+               tt = EXCLUDED.tt`,
+            [campana, file, idx + 1, remitente, destinatario, direccion, codigo_postal, sucursal, provincia, tn, tt]
+          );
+          procesados++;
+        }
+      }
+
+      sendJson(200, { ok: true, campana, archivos: files.length, paginas: procesados });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // GET /api/pedidos/ver-minipedido (todas las campañas con *Gerencia_Original*.xlsx, o ?campana=nnAA)
+  if (apiPath === '/api/pedidos/ver-minipedido' && req.method === 'GET') {
+    try {
+      const filtroCamp = normalizarCampanaEntrega(parsedUrl.searchParams.get('campana') || '');
+      let lista = listarArchivosGerenciaOriginal();
+      if (filtroCamp) {
+        lista = lista.filter(item => item.campana === filtroCamp);
+      }
+      if (lista.length === 0) {
+        sendJson(404, { ok: false, error: 'No se encontraron archivos *Gerencia_Original*.xlsx en Entrega de pedidos' });
+        return true;
+      }
+      const pedidos = [];
+      const archivos = [];
+      for (const item of lista) {
+        const parsed = parsearGerenciaOriginal(item.fullPath, item.campana);
+        archivos.push({
+          campana: item.campana,
+          archivo: item.archivo,
+          hoja: parsed.hoja,
+          cantidad: parsed.pedidos.length
+        });
+        for (const p of parsed.pedidos) pedidos.push(p);
+      }
+      const campanas = archivos.map(a => a.campana);
+      sendJson(200, {
+        ok: true,
+        campanas,
+        archivos,
+        archivo: archivos.length === 1 ? archivos[0].archivo : `${archivos.length} campañas`,
+        pedidos
+      });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // GET /api/pedidos/ver-empresa (lee pedidos.pedidos_pn, opcional ?campana=nnAA)
+  if (apiPath === '/api/pedidos/ver-empresa' && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const filtroCamp = normalizarCampanaEntrega(parsedUrl.searchParams.get('campana') || '');
+      const params = [];
+      let where = "WHERE estado = 'activo'";
+      if (filtroCamp) {
+        params.push(filtroCamp);
+        where += ` AND campana = $${params.length}`;
+      }
+      const resDb = await db.query(
+        `SELECT id_pedido_pn, campana, nro_proceso, nro_cliente, nombre, nro_lider, nombre_lider,
+                ud_entregadas, faltantes, ud_pedidas, pvp, extras, ofertas, costo_rev, bonif, archivo_origen
+         FROM pedidos.pedidos_pn
+         ${where}
+         ORDER BY campana DESC, nombre ASC`,
+        params
+      );
+      const pedidos = resDb.rows.map(r => ({
+        id_pedido_pn: r.id_pedido_pn,
+        campana: r.campana,
+        nro_proceso: r.nro_proceso,
+        nro: r.nro_cliente,
+        cliente: r.nombre,
+        nro_lider: r.nro_lider,
+        lider: r.nombre_lider,
+        ud_entregadas: Number(r.ud_entregadas) || 0,
+        faltantes: Number(r.faltantes) || 0,
+        ud_pedidas: Number(r.ud_pedidas) || 0,
+        pvp: Number(r.pvp) || 0,
+        extras: Number(r.extras) || 0,
+        ofertas: Number(r.ofertas) || 0,
+        costo_rev: Number(r.costo_rev) || 0,
+        bonif: Number(r.bonif) || 0,
+        archivo_origen: r.archivo_origen
+      }));
+      pedidos.sort((a, b) => {
+        const cmp = compareCampanasNnAA(a.campana, b.campana);
+        if (cmp !== 0) return cmp;
+        return a.cliente.localeCompare(b.cliente, 'es');
+      });
+      const campanas = [...new Set(pedidos.map(p => p.campana))].sort(compareCampanasNnAA);
+      sendJson(200, { ok: true, campanas, pedidos });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // POST /api/pedidos/importar-empresa (escanea carpetas estándar CnnAA/nnAA de 03 Reportes\Minipedido)
+  if (apiPath === '/api/pedidos/importar-empresa' && req.method === 'POST') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const body = await parseJsonBody(req).catch(() => ({}));
+      const filtroCamp = body && body.campana ? normalizarCampanaEntrega(body.campana) : null;
+      const resultado = await importarReportesEmpresa(db, filtroCamp);
+      sendJson(200, resultado);
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // GET /api/clientes-completa/filtros
+  if (apiPath === '/api/clientes-completa/filtros' && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const [resProv, resNiv] = await Promise.all([
+        db.query("SELECT DISTINCT provincia FROM public.clientes_completa WHERE provincia IS NOT NULL AND provincia <> '' ORDER BY provincia ASC"),
+        db.query("SELECT DISTINCT nivel FROM public.clientes_completa WHERE nivel IS NOT NULL AND nivel <> '' ORDER BY nivel ASC")
+      ]);
+      sendJson(200, {
+        ok: true,
+        provincias: resProv.rows.map(r => r.provincia),
+        niveles: resNiv.rows.map(r => r.nivel)
+      });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // GET /api/clientes-completa (paginado + filtros + orden)
+  if (apiPath === '/api/clientes-completa' && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const page = Math.max(1, parseInt(parsedUrl.searchParams.get('page') || '1', 10) || 1);
+      const limit = Math.min(500, Math.max(10, parseInt(parsedUrl.searchParams.get('limit') || '100', 10) || 100));
+      const offset = (page - 1) * limit;
+      const q = (parsedUrl.searchParams.get('q') || '').trim();
+      const provincia = (parsedUrl.searchParams.get('provincia') || '').trim();
+      const nivel = (parsedUrl.searchParams.get('nivel') || '').trim();
+      const sortRaw = (parsedUrl.searchParams.get('sort') || 'nro_vendedor').trim();
+      const dir = (parsedUrl.searchParams.get('dir') || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+
+      const ALLOWED_SORTS = new Set([
+        'nro_vendedor', 'tipo_doc', 'nro_doc', 'apellido', 'nombre', 'sexo',
+        'telefono', 'email', 'direccion', 'localidad', 'provincia', 'nivel',
+        'nro_lider', 'nombre_lider', 'nro_distribuidor', 'nombre_distribuidor',
+        'nro_gerente', 'nombre_gerente', 'campana_ingreso', 'fecha_ingreso',
+        'fecha_nacimiento', 'talle_premio'
+      ]);
+      const sortCol = ALLOWED_SORTS.has(sortRaw) ? sortRaw : 'nro_vendedor';
+
+      const whereParts = [];
+      const params = [];
+
+      if (provincia) {
+        params.push(provincia);
+        whereParts.push(`provincia = $${params.length}`);
+      }
+      if (nivel) {
+        params.push(nivel);
+        whereParts.push(`nivel = $${params.length}`);
+      }
+      if (q) {
+        params.push(`%${q}%`);
+        const pIdx = params.length;
+        whereParts.push(`(
+          CAST(nro_vendedor AS TEXT) ILIKE $${pIdx}
+          OR COALESCE(nro_doc, '') ILIKE $${pIdx}
+          OR COALESCE(apellido, '') ILIKE $${pIdx}
+          OR COALESCE(nombre, '') ILIKE $${pIdx}
+          OR (COALESCE(apellido, '') || ' ' || COALESCE(nombre, '')) ILIKE $${pIdx}
+          OR COALESCE(telefono, '') ILIKE $${pIdx}
+          OR COALESCE(email, '') ILIKE $${pIdx}
+          OR COALESCE(localidad, '') ILIKE $${pIdx}
+          OR COALESCE(nombre_lider, '') ILIKE $${pIdx}
+          OR COALESCE(nombre_distribuidor, '') ILIKE $${pIdx}
+          OR COALESCE(nombre_gerente, '') ILIKE $${pIdx}
+        )`);
+      }
+
+      const whereSql = whereParts.length ? 'WHERE ' + whereParts.join(' AND ') : '';
+
+      const countRes = await db.query(`SELECT COUNT(*) AS total FROM public.clientes_completa ${whereSql}`, params);
+      const total = parseInt(countRes.rows[0].total, 10) || 0;
+
+      const dataParams = params.concat([limit, offset]);
+      const dataRes = await db.query(
+        `SELECT id, nro_vendedor, tipo_doc, nro_doc, apellido, nombre, sexo,
+                telefono, email, direccion, localidad, provincia, nivel,
+                nro_lider, nombre_lider, nro_distribuidor, nombre_distribuidor,
+                nro_gerente, nombre_gerente, campana_ingreso,
+                TO_CHAR(fecha_ingreso, 'DD/MM/YYYY') AS fecha_ingreso,
+                TO_CHAR(fecha_nacimiento, 'DD/MM/YYYY') AS fecha_nacimiento,
+                talle_premio
+         FROM public.clientes_completa
+         ${whereSql}
+         ORDER BY ${sortCol} ${dir} NULLS LAST, id ASC
+         LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
+        dataParams
+      );
+
+      sendJson(200, {
+        ok: true,
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        rows: dataRes.rows
+      });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // GET /api/pedidos/ver-1126 (compatibilidad)
+  if (apiPath === '/api/pedidos/ver-1126' && req.method === 'GET') {
+    try {
+      const item = listarArchivosGerenciaOriginal().find(a => a.campana === '1126');
+      if (!item) {
+        sendJson(404, { ok: false, error: 'No se encontró el archivo 1126_Gerencia_Original.xlsx' });
+        return true;
+      }
+      const { hoja, pedidos } = parsearGerenciaOriginal(item.fullPath, '1126');
+      sendJson(200, { ok: true, campana: '1126', archivo: item.archivo, hoja, pedidos });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
   // GET /api/pedidos
   if (apiPath === '/api/pedidos' && req.method === 'GET') {
     if (db) {
@@ -1464,44 +2878,6 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     }
     sendJson(503, { ok: false, error: 'Base de datos no disponible' });
     return true;
-  }
-
-  // GET /api/comprobantes-sin-pedido
-  if (apiPath === '/api/comprobantes-sin-pedido' && req.method === 'GET') {
-    if (!db) {
-      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
-      return true;
-    }
-    try {
-      const rawCampana = (parsedUrl.searchParams.get('campana') || '').trim().toUpperCase();
-      const campana = rawCampana.replace(/^C/, '');
-      const params = [];
-      let campanaFilter = '';
-      if (campana) {
-        params.push(campana);
-        campanaFilter = `AND REGEXP_REPLACE(UPPER(cm.campana), '^C', '') = $1`;
-      }
-      const sql = `
-        SELECT cm.id_compr_manual, cm.campana, cm.fecha, cm.hora, cm.nombre, cm.importe, cm.destino, cm.lider, cm.observaciones
-        FROM comprobantes_manuales cm
-        WHERE cm.estado = 'activo'
-          ${campanaFilter}
-          AND NOT EXISTS (
-            SELECT 1 FROM pedidos.pedidos p
-            WHERE p.estado = 'activo'
-              AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(cm.campana), '^C', '')
-              AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(cm.nombre))
-          )
-        ORDER BY cm.campana DESC, cm.fecha DESC, cm.nombre ASC
-      `;
-      const resDb = await db.query(sql, params);
-      sendJson(200, { ok: true, comprobantes: resDb.rows, total: resDb.rows.length });
-      return true;
-    } catch (err) {
-      console.warn('Error consultando comprobantes sin pedido:', err.message);
-      sendJson(500, { ok: false, error: 'Error al consultar comprobantes sin pedido' });
-      return true;
-    }
   }
 
   // GET /api/clientes
@@ -1622,13 +2998,19 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
                 AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(m.campana), '^C', '')
                 AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(m.nombre))
             ) as "tienePedido",
+            EXISTS (
+              SELECT 1 FROM pedidos.borradores b
+              WHERE b.estado = 'activo'
+                AND LOWER(TRIM(b.cliente)) = LOWER(TRIM(m.nombre))
+            ) as "tieneBorrador",
             c.archivo as "archivoCoincidente"
           FROM comprobantes_manuales m
           LEFT JOIN LATERAL (
             SELECT c.id_compr_carpeta, c.archivo
             FROM comprobantes_carpeta c
             LEFT JOIN comprobantes_ocr o ON o.id_compr_carpeta = c.id_compr_carpeta
-            WHERE REGEXP_REPLACE(UPPER(c.campana), '^C', '') = REGEXP_REPLACE(UPPER(m.campana), '^C', '')
+            WHERE c.en_drive = true
+              AND REGEXP_REPLACE(UPPER(c.campana), '^C', '') = REGEXP_REPLACE(UPPER(m.campana), '^C', '')
               AND ABS(COALESCE(c.importe, o.importe, -1) - m.importe) < 1
               AND (
                 LOWER(TRIM(COALESCE(o.destino, 'Empresa'))) IN ('no identificado', 'no legible', 'pendiente de sincronizar')
@@ -1685,7 +3067,8 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             SELECT c.id_compr_carpeta, c.archivo
             FROM comprobantes_carpeta c
             LEFT JOIN comprobantes_ocr o ON o.id_compr_carpeta = c.id_compr_carpeta
-            WHERE REGEXP_REPLACE(UPPER(c.campana), '^C', '') = $1
+            WHERE c.en_drive = true
+              AND REGEXP_REPLACE(UPPER(c.campana), '^C', '') = $1
               AND ABS(COALESCE(c.importe, o.importe, -1) - $2) < 1
               AND (
                 LOWER(TRIM(COALESCE(o.destino, 'Empresa'))) = LOWER(TRIM($3))
@@ -1706,6 +3089,49 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
           }
         } catch (eMatch) {
           console.warn('Advertencia buscando coincidencia en comprobantes_carpeta:', eMatch.message);
+        }
+
+        // Bloqueo anti-duplicados (por id_compr_carpeta o por campaña + cliente + importe + destino activo)
+        if (estadoNorm === 'activo') {
+          if (idCarpetaMatch) {
+            const dupCarp = await db.query(
+              `SELECT id_compr_manual, to_char(fecha, 'YYYY-MM-DD') AS fecha, nombre, importe::float
+               FROM comprobantes_manuales
+               WHERE estado = 'activo' AND id_compr_carpeta = $1
+               LIMIT 1`,
+              [idCarpetaMatch]
+            );
+            if (dupCarp.rows.length > 0) {
+              const d = dupCarp.rows[0];
+              sendJson(409, {
+                ok: false,
+                duplicado: true,
+                error: `Este comprobante ya está registrado como activo (ID #${d.id_compr_manual}, ${d.nombre}, $${d.importe}, fecha ${d.fecha}). No se permite duplicar el mismo archivo.`
+              });
+              return true;
+            }
+          } else if (!body.forzarDuplicado) {
+            const dupSinArch = await db.query(
+              `SELECT id_compr_manual, to_char(fecha, 'YYYY-MM-DD') AS fecha
+               FROM comprobantes_manuales
+               WHERE estado = 'activo'
+                 AND REGEXP_REPLACE(UPPER(campana), '^C', '') = $1
+                 AND LOWER(TRIM(nombre)) = LOWER(TRIM($2))
+                 AND ABS(importe - $3) < 1
+                 AND LOWER(TRIM(destino)) = LOWER(TRIM($4))
+               LIMIT 1`,
+              [campanaNorm, nombreNorm, importeNorm, destinoNorm]
+            );
+            if (dupSinArch.rows.length > 0) {
+              const d = dupSinArch.rows[0];
+              sendJson(409, {
+                ok: false,
+                duplicado: true,
+                error: `Ya existe un registro activo idéntico para ${nombreNorm} por $${importeNorm} en campaña ${campanaNorm} (ID #${d.id_compr_manual}, fecha ${d.fecha}).`
+              });
+              return true;
+            }
+          }
         }
 
         const resDb = await db.query(
@@ -1732,6 +3158,14 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         sendJson(200, { ok: true, registro: rowResult });
         return true;
       } catch (err) {
+        if (err && err.code === '23505') {
+          sendJson(409, {
+            ok: false,
+            duplicado: true,
+            error: 'Este comprobante ya está registrado como activo en la base de datos.'
+          });
+          return true;
+        }
         console.error('Error insertando en comprobantes_manuales:', err.message);
       }
     }
@@ -2015,44 +3449,6 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     return true;
   }
 
-  // GET /api/comprobantes-sin-pedido
-  if (apiPath === '/api/comprobantes-sin-pedido' && req.method === 'GET') {
-    if (!db) {
-      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
-      return true;
-    }
-    try {
-      const rawCampana = (parsedUrl.searchParams.get('campana') || '').trim().toUpperCase();
-      const campana = rawCampana.replace(/^C/, '');
-      const params = [];
-      let campanaFilter = '';
-      if (campana) {
-        params.push(campana);
-        campanaFilter = `AND REGEXP_REPLACE(UPPER(cm.campana), '^C', '') = $1`;
-      }
-      const sql = `
-        SELECT cm.id_compr_manual, cm.campana, cm.fecha, cm.hora, cm.nombre, cm.importe, cm.destino, cm.lider, cm.observaciones
-        FROM comprobantes_manuales cm
-        WHERE cm.estado = 'activo'
-          ${campanaFilter}
-          AND NOT EXISTS (
-            SELECT 1 FROM pedidos.pedidos p
-            WHERE p.estado = 'activo'
-              AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(cm.campana), '^C', '')
-              AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(cm.nombre))
-          )
-        ORDER BY cm.campana DESC, cm.fecha DESC, cm.nombre ASC
-      `;
-      const resDb = await db.query(sql, params);
-      sendJson(200, { ok: true, comprobantes: resDb.rows, total: resDb.rows.length });
-      return true;
-    } catch (err) {
-      console.warn('Error consultando comprobantes sin pedido:', err.message);
-      sendJson(500, { ok: false, error: 'Error al consultar comprobantes sin pedido' });
-      return true;
-    }
-  }
-
   // DELETE / POST /api/registros-manuales (marcar como inactivo - borrado lógico, nunca se borra de la BD)
   if (apiPath === '/api/registros-manuales' && req.method === 'DELETE') {
     const id = parsedUrl.searchParams.get('id');
@@ -2147,13 +3543,19 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
                 AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(m.campana), '^C', '')
                 AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(m.nombre))
             ) as "tienePedido",
+            EXISTS (
+              SELECT 1 FROM pedidos.borradores b
+              WHERE b.estado = 'activo'
+                AND LOWER(TRIM(b.cliente)) = LOWER(TRIM(m.nombre))
+            ) as "tieneBorrador",
             c.archivo as "archivoCoincidente"
           FROM comprobantes_manuales m
           LEFT JOIN LATERAL (
             SELECT c.id_compr_carpeta, c.archivo
             FROM comprobantes_carpeta c
             LEFT JOIN comprobantes_ocr o ON o.id_compr_carpeta = c.id_compr_carpeta
-            WHERE REGEXP_REPLACE(UPPER(c.campana), '^C', '') = REGEXP_REPLACE(UPPER(m.campana), '^C', '')
+            WHERE c.en_drive = true
+              AND REGEXP_REPLACE(UPPER(c.campana), '^C', '') = REGEXP_REPLACE(UPPER(m.campana), '^C', '')
               AND ABS(COALESCE(c.importe, o.importe, -1) - m.importe) < 1
               AND (
                 LOWER(TRIM(COALESCE(o.destino, 'Empresa'))) IN ('no identificado', 'no legible', 'pendiente de sincronizar')
@@ -2312,6 +3714,684 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       sendJson(500, { ok: false, error: 'Error generando archivo Excel (.xlsx): ' + err.message });
       return true;
     }
+  }
+
+  // GET /api/cta-cte-perlanegra (lista pagos imputados por Perla Negra cruzados con comprobantes)
+  if (apiPath === '/api/cta-cte-perlanegra' && req.method === 'GET') {
+    if (!db) {
+      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+      return true;
+    }
+    try {
+      const campanaParam = (parsedUrl.searchParams.get('campana') || '').trim().replace(/^C/i, '');
+      const campanasRes = await db.query(
+        `SELECT DISTINCT campana
+         FROM public.comprobantes_cta_cte_perlanegra
+         WHERE campana IS NOT NULL AND campana <> ''
+         ORDER BY campana DESC`
+      );
+      const campanas = campanasRes.rows.map(r => r.campana);
+
+      const params = [];
+      let whereClause = '';
+      if (campanaParam && campanaParam.toLowerCase() !== 'todas') {
+        params.push(campanaParam);
+        whereClause = 'WHERE cc.campana = $1';
+      }
+
+      const sql = `
+        WITH comp AS (
+          SELECT DISTINCT ON (c.id_compr_carpeta)
+            c.id_compr_carpeta,
+            c.campana,
+            COALESCE(o.fecha, m.fecha) AS fecha_comp,
+            o.fecha AS fecha_ocr,
+            m.fecha AS fecha_manual,
+            ROUND(COALESCE(o.importe, m.importe)::numeric, 2) AS importe_comp,
+            m.nombre AS cliente,
+            m.lider,
+            COALESCE(m.destino, o.destino) AS destino
+          FROM public.comprobantes_carpeta c
+          LEFT JOIN public.comprobantes_ocr o ON o.id_compr_carpeta = c.id_compr_carpeta
+          LEFT JOIN public.comprobantes_manuales m
+            ON m.id_compr_carpeta = c.id_compr_carpeta AND m.estado = 'activo'
+          WHERE c.en_drive = true
+          ORDER BY c.id_compr_carpeta, m.id_compr_manual DESC NULLS LAST
+        ),
+        manual_sin_archivo AS (
+          SELECT
+            NULL::integer AS id_compr_carpeta,
+            m.campana,
+            m.fecha AS fecha_comp,
+            NULL::date AS fecha_ocr,
+            m.fecha AS fecha_manual,
+            ROUND(m.importe::numeric, 2) AS importe_comp,
+            m.nombre AS cliente,
+            m.lider,
+            m.destino
+          FROM public.comprobantes_manuales m
+          WHERE m.estado = 'activo' AND m.id_compr_carpeta IS NULL
+        ),
+        todos_comp AS (
+          SELECT * FROM comp
+          UNION ALL
+          SELECT * FROM manual_sin_archivo
+        )
+        SELECT
+          cc.id,
+          cc.campana,
+          to_char(cc.fecha, 'YYYY-MM-DD') AS fecha,
+          cc.para,
+          cc.monto::numeric(12,2) AS monto,
+          cc.archivo_origen,
+          COALESCE(exacto.cliente, solo_monto.cliente) AS cliente,
+          COALESCE(exacto.lider, solo_monto.lider) AS lider,
+          COALESCE(exacto.id_compr_carpeta, solo_monto.id_compr_carpeta) AS id_compr_carpeta,
+          to_char(COALESCE(exacto.fecha_comp, solo_monto.fecha_comp), 'YYYY-MM-DD') AS fecha_comprobante,
+          CASE
+            WHEN exacto.importe_comp IS NOT NULL THEN 'coincide'
+            WHEN solo_monto.importe_comp IS NOT NULL THEN 'solo_monto'
+            ELSE 'sin_comprobante'
+          END AS estado_cruce
+        FROM public.comprobantes_cta_cte_perlanegra cc
+        LEFT JOIN LATERAL (
+          SELECT tc.*
+          FROM todos_comp tc
+          WHERE (cc.campana IS NULL OR tc.campana = cc.campana)
+            AND tc.fecha_comp = cc.fecha
+            AND tc.importe_comp = ROUND(cc.monto::numeric, 2)
+          ORDER BY tc.cliente IS NULL, tc.id_compr_carpeta DESC NULLS LAST
+          LIMIT 1
+        ) exacto ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT tc.*
+          FROM todos_comp tc
+          WHERE exacto.importe_comp IS NULL
+            AND (cc.campana IS NULL OR tc.campana = cc.campana)
+            AND tc.importe_comp = ROUND(cc.monto::numeric, 2)
+          ORDER BY ABS(COALESCE(tc.fecha_comp - cc.fecha, 9999)), tc.cliente IS NULL
+          LIMIT 1
+        ) solo_monto ON TRUE
+        ${whereClause}
+        ORDER BY cc.fecha DESC NULLS LAST, cc.id DESC
+      `;
+
+      const resDb = await db.query(sql, params);
+      const rows = resDb.rows.map(r => ({
+        id: r.id,
+        campana: r.campana || '',
+        fecha: r.fecha || '',
+        para: r.para || '',
+        monto: Number(r.monto) || 0,
+        archivo_origen: r.archivo_origen || '',
+        cliente: r.cliente || '',
+        lider: r.lider || '',
+        id_compr_carpeta: r.id_compr_carpeta || null,
+        fecha_comprobante: r.fecha_comprobante || '',
+        estado_cruce: r.estado_cruce
+      }));
+
+      const totalMonto = rows.reduce((acc, r) => acc + r.monto, 0);
+      const totalCoinciden = rows.filter(r => r.estado_cruce === 'coincide').length;
+      const totalSoloMonto = rows.filter(r => r.estado_cruce === 'solo_monto').length;
+      const totalSinComprobante = rows.filter(r => r.estado_cruce === 'sin_comprobante').length;
+
+      sendJson(200, {
+        ok: true,
+        campanas,
+        totalFilas: rows.length,
+        totalMonto,
+        totalCoinciden,
+        totalSoloMonto,
+        totalSinComprobante,
+        rows
+      });
+    } catch (err) {
+      console.error('Error en GET /api/cta-cte-perlanegra:', err);
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // GET /api/comprobantes/dashboard (dashboard comparativo con filtros multi-campaña y multi-líder)
+  if (apiPath === '/api/comprobantes/dashboard' && req.method === 'GET') {
+    if (!db) {
+      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+      return true;
+    }
+    try {
+      const parseMulti = (raw) => {
+        if (!raw) return [];
+        const parts = String(raw).split(',').map(s => s.trim()).filter(Boolean);
+        if (parts.some(p => p.toLowerCase() === 'todas' || p.toLowerCase() === 'todos')) return [];
+        return parts;
+      };
+      const normCamp = (c) => String(c || '').trim().toUpperCase().replace(/^C/i, '');
+      const normLider = (l) => {
+        const cleaned = String(l || '').trim().toUpperCase().replace(/^C?\d{4}\s*[-_]?\s*/i, '').trim();
+        return cleaned || 'ESTEVEZ PAOLA';
+      };
+      const esEmpresaDest = (d) => /empresa|perla\s*negra/i.test(String(d || ''));
+      const normalizePortalKey = (name) => {
+        let s = path.basename(String(name || '')).trim().toLowerCase();
+        s = s.replace(/\.[a-z0-9]+$/i, '');
+        s = s.replace(/^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}_[a-z0-9-]+_/i, '');
+        return s.replace(/[^a-z0-9]/g, '');
+      };
+      const findByPortalKey = (mapObj, key) => {
+        if (!key) return null;
+        if (mapObj.has(key)) return mapObj.get(key);
+        if (key.length >= 20) {
+          for (const [k, val] of mapObj.entries()) {
+            if (k.length >= 20 && (key.startsWith(k) || k.startsWith(key))) {
+              return val;
+            }
+          }
+        }
+        return null;
+      };
+      const extractCampanaFromPortal = (nombreArchivo, campDb) => {
+        const clean = String(nombreArchivo || '').replace(/^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}_[a-z0-9-]+_/i, '');
+        const m = clean.match(/^[cC]?(\d{4})\b/);
+        if (m) return m[1];
+        const c = normCamp(campDb);
+        return /^\d{4}$/.test(c) && !/^20\d{2}$/.test(c) ? c : '';
+      };
+
+      const campanasParam = parseMulti(parsedUrl.searchParams.get('campanas')).map(normCamp).filter(Boolean);
+      const lideresParam = parseMulti(parsedUrl.searchParams.get('lideres')).map(normLider).filter(Boolean);
+      const campSetFiltro = campanasParam.length ? new Set(campanasParam) : null;
+      const liderSetFiltro = lideresParam.length ? new Set(lideresParam) : null;
+
+      const [resCarp, resMan, resPort, resCta] = await Promise.all([
+        db.query(`
+          SELECT
+            c.id_compr_carpeta, c.campana, c.archivo, c.nombre, c.importe::float AS importe_archivo,
+            c.lider_subcarpeta, to_char(c.fecha_archivo, 'YYYY-MM-DD') AS fecha_archivo,
+            o.id_compr_ocr, to_char(o.fecha, 'YYYY-MM-DD') AS ocr_fecha,
+            o.importe::float AS ocr_importe, o.origen AS ocr_origen, o.destino AS ocr_destino,
+            o.emisor AS ocr_emisor, o.codigo AS ocr_codigo, o.leido_ok
+          FROM public.comprobantes_carpeta c
+          LEFT JOIN public.comprobantes_ocr o ON o.id_compr_carpeta = c.id_compr_carpeta
+          WHERE c.en_drive = true
+        `),
+        db.query(`
+          SELECT
+            id_compr_manual, id_compr_carpeta, campana, to_char(fecha, 'YYYY-MM-DD') AS fecha,
+            nombre, importe::float AS importe, destino, lider, observaciones, estado
+          FROM public.comprobantes_manuales
+          WHERE estado = 'activo'
+        `),
+        db.query(`
+          SELECT
+            id_compr_portal, id_compr_carpeta, fuente, campana, dni_cliente, cliente,
+            to_char(fecha, 'YYYY-MM-DD') AS fecha, importe::float AS importe, destino,
+            nombre_archivo, estado_envio, url_remota
+          FROM public.comprobantes_portal
+        `),
+        db.query(`
+          SELECT
+            id, campana, to_char(fecha, 'YYYY-MM-DD') AS fecha, para, monto::float AS monto, archivo_origen
+          FROM public.comprobantes_cta_cte_perlanegra
+          ORDER BY fecha DESC NULLS LAST, id DESC
+        `)
+      ]);
+
+      // Carpetas de Drive disponibles
+      const config = getConfig();
+      const driveBasePath = config.driveBasePath || process.env.DRIVE_BASE_PATH || '';
+      const driveCampanas = driveBasePath && fs.existsSync(driveBasePath)
+        ? listarCampanasDrive(driveBasePath)
+        : [];
+      const driveCampMap = new Map();
+      for (const dc of driveCampanas) {
+        if (!driveCampMap.has(dc.codigo)) driveCampMap.set(dc.codigo, dc);
+      }
+
+      // Catálogos de campañas y líderes disponibles
+      const campanasAllSet = new Set();
+      const lideresAllSet = new Set();
+
+      for (const dc of driveCampanas) campanasAllSet.add(normCamp(dc.codigo));
+      for (const r of resCarp.rows) {
+        if (r.campana) campanasAllSet.add(normCamp(r.campana));
+        lideresAllSet.add(normLider(r.lider_subcarpeta));
+      }
+      for (const r of resMan.rows) {
+        if (r.campana) campanasAllSet.add(normCamp(r.campana));
+        lideresAllSet.add(normLider(r.lider));
+      }
+      for (const r of resCta.rows) {
+        if (r.campana) campanasAllSet.add(normCamp(r.campana));
+      }
+
+      // Índices de portal (subida_local y consulta_portal = Ver)
+      const subidosById = new Map();
+      const subidosByKey = new Map();
+      const verById = new Map();
+      const verByKey = new Map();
+      const verRows = [];
+      const subidosRows = [];
+
+      for (const p of resPort.rows) {
+        const key = normalizePortalKey(p.nombre_archivo);
+        const campP = extractCampanaFromPortal(p.nombre_archivo, p.campana);
+        if (campP) campanasAllSet.add(campP);
+        const enriched = { ...p, campanaNorm: campP, key };
+        if (p.fuente === 'consulta_portal') {
+          verRows.push(enriched);
+          if (p.id_compr_carpeta) verById.set(p.id_compr_carpeta, enriched);
+          if (key) verByKey.set(key, enriched);
+        } else if (p.fuente === 'subida_local') {
+          subidosRows.push(enriched);
+          if (p.id_compr_carpeta) subidosById.set(p.id_compr_carpeta, enriched);
+          if (key) subidosByKey.set(key, enriched);
+        }
+      }
+
+      const campanasDisponibles = Array.from(campanasAllSet).filter(Boolean).sort(compareCampanasNnAA);
+      const lideresDisponibles = Array.from(lideresAllSet).filter(Boolean).sort((a, b) => a.localeCompare(b, 'es'));
+
+      // Conteo real de archivos comprobantes en carpetas de Google Drive
+      const campanasParaDrive = campSetFiltro ? Array.from(campSetFiltro) : campanasDisponibles;
+      let driveCantidad = 0;
+      let driveMonto = 0;
+      const drivePorCampana = new Map();
+
+      for (const campCode of campanasParaDrive) {
+        const dc = driveCampMap.get(campCode);
+        const folderPath = dc ? dc.path : (driveBasePath ? findCampaignFolder(driveBasePath, campCode) : null);
+        if (!folderPath || !fs.existsSync(folderPath)) continue;
+        let files = [];
+        try {
+          files = listFilesRecursively(folderPath, ['.jpg', '.jpeg', '.png', '.pdf']);
+        } catch (_) {
+          files = [];
+        }
+        let cCant = 0;
+        let cMonto = 0;
+        for (const f of files) {
+          const relPath = path.relative(folderPath, f.fullPath).replace(/\\/g, '/');
+          const lid = normLider(getLeaderFromSubfolder(relPath));
+          if (!liderSetFiltro) lideresAllSet.add(lid);
+          if (liderSetFiltro && !liderSetFiltro.has(lid)) continue;
+          const parsed = parseFilenameDetails(f.name, campCode);
+          const imp = (typeof parsed.importe === 'number' && !isNaN(parsed.importe)) ? parsed.importe : 0;
+          cCant++;
+          cMonto += imp;
+        }
+        driveCantidad += cCant;
+        driveMonto += cMonto;
+        drivePorCampana.set(campCode, { cantidad: cCant, monto: cMonto });
+      }
+
+      // Mapa de manuales por id_compr_carpeta (conservando también manuales adicionales si comparten carpeta)
+      const manualByCarpeta = new Map();
+      const manualesAdicionales = [];
+      const manualesSinArchivo = [];
+      for (const m of resMan.rows) {
+        if (m.id_compr_carpeta) {
+          if (!manualByCarpeta.has(m.id_compr_carpeta)) {
+            manualByCarpeta.set(m.id_compr_carpeta, m);
+          } else {
+            manualesAdicionales.push(m);
+          }
+        } else {
+          manualesSinArchivo.push(m);
+        }
+      }
+
+      // Construir universo unificado de comprobantes (carpeta + ocr + manual)
+      const items = [];
+      const campMatch = (c) => !campSetFiltro || campSetFiltro.has(c);
+      const lidMatch = (l) => !liderSetFiltro || liderSetFiltro.has(l);
+
+      for (const c of resCarp.rows) {
+        const camp = normCamp(c.campana);
+        const m = manualByCarpeta.get(c.id_compr_carpeta) || null;
+        const lider = normLider(m ? m.lider : c.lider_subcarpeta);
+        if (!campMatch(camp) || !lidMatch(lider)) continue;
+
+        const key = normalizePortalKey(c.archivo);
+        const subInfo = subidosById.get(c.id_compr_carpeta) || findByPortalKey(subidosByKey, key) || null;
+        const verInfo = verById.get(c.id_compr_carpeta) || findByPortalKey(verByKey, key) || null;
+
+        const destinoRaw = (m && m.destino) ? m.destino : (c.ocr_destino || 'Sin identificar');
+        const esEmp = esEmpresaDest(destinoRaw);
+        const importe = Number(
+          (m && m.importe != null) ? m.importe :
+          (c.ocr_importe != null) ? c.ocr_importe :
+          (c.importe_archivo != null ? c.importe_archivo : 0)
+        ) || 0;
+        const fecha = c.ocr_fecha || (m && m.fecha) || c.fecha_archivo || '';
+
+        items.push({
+          uid: `C-${c.id_compr_carpeta}`,
+          id_compr_carpeta: c.id_compr_carpeta,
+          id_compr_manual: m ? m.id_compr_manual : null,
+          campana: camp,
+          fecha,
+          lider,
+          cliente: (m && m.nombre) ? m.nombre : (c.nombre || ''),
+          destino: esEmp ? 'Empresa' : destinoRaw,
+          esEmpresa: esEmp,
+          importe,
+          bancoOrigen: c.ocr_origen || 'No identificado',
+          archivo: c.archivo || '',
+          tieneCarpeta: true,
+          tieneManual: Boolean(m),
+          enSubidos: Boolean(subInfo),
+          enVer: Boolean(verInfo),
+          importeVer: verInfo ? (Number(verInfo.importe) || 0) : null,
+          urlPortal: verInfo ? (verInfo.url_remota || '') : '',
+          estadoCtaCte: esEmp ? 'falta' : 'no_aplica',
+          fechaCtaCte: '',
+          idCtaCte: null
+        });
+      }
+
+      for (const m of manualesAdicionales) {
+        const camp = normCamp(m.campana);
+        const lider = normLider(m.lider);
+        if (!campMatch(camp) || !lidMatch(lider)) continue;
+        const esEmp = esEmpresaDest(m.destino);
+        items.push({
+          uid: `MA-${m.id_compr_manual}`,
+          id_compr_carpeta: m.id_compr_carpeta,
+          id_compr_manual: m.id_compr_manual,
+          campana: camp,
+          fecha: m.fecha || '',
+          lider,
+          cliente: m.nombre || '',
+          destino: esEmp ? 'Empresa' : (m.destino || 'Otro'),
+          esEmpresa: esEmp,
+          importe: Number(m.importe) || 0,
+          bancoOrigen: 'Manual adicional',
+          archivo: '',
+          tieneCarpeta: true,
+          tieneManual: true,
+          enSubidos: false,
+          enVer: false,
+          importeVer: null,
+          urlPortal: '',
+          estadoCtaCte: esEmp ? 'falta' : 'no_aplica',
+          fechaCtaCte: '',
+          idCtaCte: null
+        });
+      }
+
+      for (const m of manualesSinArchivo) {
+        const camp = normCamp(m.campana);
+        const lider = normLider(m.lider);
+        if (!campMatch(camp) || !lidMatch(lider)) continue;
+        const esEmp = esEmpresaDest(m.destino);
+        items.push({
+          uid: `M-${m.id_compr_manual}`,
+          id_compr_carpeta: null,
+          id_compr_manual: m.id_compr_manual,
+          campana: camp,
+          fecha: m.fecha || '',
+          lider,
+          cliente: m.nombre || '',
+          destino: esEmp ? 'Empresa' : (m.destino || 'Otro'),
+          esEmpresa: esEmp,
+          importe: Number(m.importe) || 0,
+          bancoOrigen: 'Sin OCR',
+          archivo: '',
+          tieneCarpeta: false,
+          tieneManual: true,
+          enSubidos: false,
+          enVer: false,
+          importeVer: null,
+          urlPortal: '',
+          estadoCtaCte: esEmp ? 'falta' : 'no_aplica',
+          fechaCtaCte: '',
+          idCtaCte: null
+        });
+      }
+
+      // Cruce 1 a 1 de Cuenta Corriente contra ítems Empresa (y fallback contra cualquier ítem si hace falta)
+      const ctaCteFiltradas = resCta.rows
+        .map(r => ({ ...r, campana: normCamp(r.campana), monto: Number(r.monto) || 0 }))
+        .filter(r => campMatch(r.campana));
+
+      const usadosItems = new Set();
+      const ctaCteMatchResults = ctaCteFiltradas.map(cc => ({
+        ...cc,
+        estado_cruce: 'sin_comprobante',
+        itemUid: null,
+        cliente: '',
+        lider: ''
+      }));
+
+      const daysDiff = (f1, f2) => {
+        if (!f1 || !f2) return 9999;
+        const d1 = new Date(f1 + 'T00:00:00Z');
+        const d2 = new Date(f2 + 'T00:00:00Z');
+        if (isNaN(d1) || isNaN(d2)) return 9999;
+        return Math.abs(Math.round((d1 - d2) / 86400000));
+      };
+
+      // Pasada 1: exacto (campana + fecha + monto)
+      for (const cc of ctaCteMatchResults) {
+        const match = items.find(it =>
+          !usadosItems.has(it.uid) &&
+          it.campana === cc.campana &&
+          it.fecha === cc.fecha &&
+          Math.abs(it.importe - cc.monto) < 0.5 &&
+          it.esEmpresa
+        );
+        if (match) {
+          usadosItems.add(match.uid);
+          cc.estado_cruce = 'coincide';
+          cc.itemUid = match.uid;
+          cc.cliente = match.cliente;
+          cc.lider = match.lider;
+          match.estadoCtaCte = 'coincide';
+          match.fechaCtaCte = cc.fecha;
+          match.idCtaCte = cc.id;
+        }
+      }
+
+      // Pasada 2: solo monto (campana + monto, menor diferencia de días)
+      for (const cc of ctaCteMatchResults) {
+        if (cc.estado_cruce !== 'sin_comprobante') continue;
+        const candidatos = items.filter(it =>
+          !usadosItems.has(it.uid) &&
+          it.campana === cc.campana &&
+          Math.abs(it.importe - cc.monto) < 0.5 &&
+          it.esEmpresa
+        );
+        if (candidatos.length) {
+          candidatos.sort((a, b) => daysDiff(a.fecha, cc.fecha) - daysDiff(b.fecha, cc.fecha));
+          const best = candidatos[0];
+          usadosItems.add(best.uid);
+          cc.estado_cruce = 'solo_monto';
+          cc.itemUid = best.uid;
+          cc.cliente = best.cliente;
+          cc.lider = best.lider;
+          best.estadoCtaCte = 'solo_monto';
+          best.fechaCtaCte = cc.fecha;
+          best.idCtaCte = cc.id;
+        }
+      }
+
+      // KPIs agregados
+      const sum = (arr, fn = x => x.importe) => arr.reduce((a, x) => a + (Number(fn(x)) || 0), 0);
+
+      const itemsCarpeta = items.filter(i => i.uid.startsWith('C-'));
+      const itemsManual = items.filter(i => i.tieneManual);
+      const itemsManualEmp = itemsManual.filter(i => i.esEmpresa);
+      const itemsManualOtros = itemsManual.filter(i => !i.esEmpresa);
+      const itemsSubidos = items.filter(i => i.enSubidos);
+
+      const itemsEmpresa = items.filter(i => i.esEmpresa);
+      const empresaEnVer = itemsEmpresa.filter(i => i.enVer);
+      const empresaFaltanVer = itemsEmpresa.filter(i => !i.enVer);
+
+      const verFiltradosCamp = verRows.filter(v => !campSetFiltro || (v.campanaNorm && campSetFiltro.has(v.campanaNorm)));
+
+      const ctaConciliados = ctaCteMatchResults.filter(c => c.estado_cruce !== 'sin_comprobante');
+      const ctaCoinciden = ctaCteMatchResults.filter(c => c.estado_cruce === 'coincide');
+      const ctaSoloMonto = ctaCteMatchResults.filter(c => c.estado_cruce === 'solo_monto');
+      const ctaSinComp = ctaCteMatchResults.filter(c => c.estado_cruce === 'sin_comprobante');
+      const empresaEnCtaCte = itemsEmpresa.filter(i => i.estadoCtaCte === 'coincide' || i.estadoCtaCte === 'solo_monto');
+      const empresaFaltanCtaCte = itemsEmpresa.filter(i => i.estadoCtaCte === 'falta');
+
+      // Serie 1: Comparativa por campaña
+      const campanasActivas = Array.from(new Set([
+        ...items.map(i => i.campana),
+        ...ctaCteMatchResults.map(c => c.campana),
+        ...Array.from(drivePorCampana.keys())
+      ])).filter(Boolean).sort(compareCampanasNnAA);
+
+      const porCampana = campanasActivas.map(c => {
+        const dInfo = drivePorCampana.get(c) || { cantidad: 0, monto: 0 };
+        const its = items.filter(i => i.campana === c);
+        const itsEmp = its.filter(i => i.esEmpresa);
+        const itsReg = its.filter(i => i.tieneManual);
+        const itsSub = its.filter(i => i.enSubidos);
+        const itsVer = itsEmp.filter(i => i.enVer);
+        const ctas = ctaCteMatchResults.filter(x => x.campana === c);
+        return {
+          campana: c,
+          driveCant: dInfo.cantidad,
+          driveMonto: dInfo.monto,
+          bdCarpetaCant: its.filter(i => i.tieneCarpeta).length,
+          bdCarpetaMonto: sum(its.filter(i => i.tieneCarpeta)),
+          registradosCant: itsReg.length,
+          registradosMonto: sum(itsReg),
+          empresaCant: itsEmp.length,
+          empresaMonto: sum(itsEmp),
+          subidosCant: itsSub.length,
+          subidosMonto: sum(itsSub),
+          verCant: itsVer.length,
+          verMonto: sum(itsVer),
+          ctaCteCant: ctas.length,
+          ctaCteMonto: sum(ctas, x => x.monto)
+        };
+      });
+
+      // Serie 2: Distribución por destino y estado
+      const sinArchivoItems = items.filter(i => !i.tieneCarpeta);
+      const paolaOtrosItems = items.filter(i => !i.esEmpresa);
+      const distribucionEstado = {
+        empresaEnVer: { cantidad: empresaEnVer.length, monto: sum(empresaEnVer) },
+        empresaFaltaVer: { cantidad: empresaFaltanVer.length, monto: sum(empresaFaltanVer) },
+        paolaOtros: { cantidad: paolaOtrosItems.length, monto: sum(paolaOtrosItems) },
+        sinArchivo: { cantidad: sinArchivoItems.length, monto: sum(sinArchivoItems) }
+      };
+
+      // Serie 3: Evolución diaria (Empresa vs Cuenta Corriente)
+      const diarioMap = new Map();
+      const ensureDay = (f) => {
+        if (!diarioMap.has(f)) diarioMap.set(f, { fecha: f, empresaMonto: 0, empresaCant: 0, ctaCteMonto: 0, ctaCteCant: 0 });
+        return diarioMap.get(f);
+      };
+      for (const it of itemsEmpresa) {
+        if (!it.fecha) continue;
+        const d = ensureDay(it.fecha);
+        d.empresaMonto += it.importe;
+        d.empresaCant++;
+      }
+      for (const cc of ctaCteMatchResults) {
+        if (!cc.fecha) continue;
+        const d = ensureDay(cc.fecha);
+        d.ctaCteMonto += cc.monto;
+        d.ctaCteCant++;
+      }
+      const evolucionDiaria = Array.from(diarioMap.values()).sort((a, b) => a.fecha.localeCompare(b.fecha));
+
+      // Serie 4a: Por Banco / Billetera Origen
+      const bancoMap = new Map();
+      for (const it of items) {
+        const b = it.bancoOrigen || 'No identificado';
+        const cur = bancoMap.get(b) || { nombre: b, cantidad: 0, monto: 0 };
+        cur.cantidad++;
+        cur.monto += it.importe;
+        bancoMap.set(b, cur);
+      }
+      const porBancoOrigen = Array.from(bancoMap.values()).sort((a, b) => b.monto - a.monto);
+
+      // Serie 4b: Por Líder
+      const liderMap = new Map();
+      for (const it of items) {
+        const l = it.lider || 'ESTEVEZ PAOLA';
+        const cur = liderMap.get(l) || { nombre: l, cantidad: 0, monto: 0, empresaCant: 0, empresaMonto: 0 };
+        cur.cantidad++;
+        cur.monto += it.importe;
+        if (it.esEmpresa) {
+          cur.empresaCant++;
+          cur.empresaMonto += it.importe;
+        }
+        liderMap.set(l, cur);
+      }
+      const porLider = Array.from(liderMap.values()).sort((a, b) => b.monto - a.monto);
+
+      items.sort((a, b) => {
+        if (b.campana !== a.campana) return compareCampanasNnAA(a.campana, b.campana);
+        return String(b.fecha || '').localeCompare(String(a.fecha || ''));
+      });
+
+      const campanasBd = Array.from(new Set([
+        ...resCarp.rows.map(r => normCamp(r.campana)),
+        ...resMan.rows.map(r => normCamp(r.campana)),
+        ...resCta.rows.map(r => normCamp(r.campana))
+      ])).filter(Boolean).sort(compareCampanasNnAA);
+
+      sendJson(200, {
+        ok: true,
+        ultimaCampanaConDatos: campanasBd[0] || campanasDisponibles[0] || '',
+        filtrosDisponibles: {
+          campanas: campanasDisponibles,
+          lideres: Array.from(lideresAllSet).filter(Boolean).sort((a, b) => a.localeCompare(b, 'es'))
+        },
+        kpis: {
+          carpetaDrive: { cantidad: driveCantidad, monto: driveMonto },
+          carpetaBd: { cantidad: itemsCarpeta.length, monto: sum(itemsCarpeta) },
+          registrados: {
+            cantidad: itemsManual.length,
+            monto: sum(itemsManual),
+            empresaCantidad: itemsManualEmp.length,
+            empresaMonto: sum(itemsManualEmp),
+            otrosCantidad: itemsManualOtros.length,
+            otrosMonto: sum(itemsManualOtros)
+          },
+          cargados: { cantidad: itemsSubidos.length, monto: sum(itemsSubidos) },
+          verificacionVer: {
+            empresaTotal: { cantidad: itemsEmpresa.length, monto: sum(itemsEmpresa) },
+            enVer: { cantidad: empresaEnVer.length, monto: sum(empresaEnVer) },
+            faltanEnVer: { cantidad: empresaFaltanVer.length, monto: sum(empresaFaltanVer) },
+            totalListadoVer: { cantidad: verFiltradosCamp.length, monto: sum(verFiltradosCamp, x => x.importe) }
+          },
+          verificacionCtaCte: {
+            imputadosCtaCte: { cantidad: ctaCteMatchResults.length, monto: sum(ctaCteMatchResults, x => x.monto) },
+            conciliados: {
+              cantidad: ctaConciliados.length,
+              monto: sum(ctaConciliados, x => x.monto),
+              coinciden: ctaCoinciden.length,
+              soloMonto: ctaSoloMonto.length
+            },
+            sinComprobanteEnCtaCte: { cantidad: ctaSinComp.length, monto: sum(ctaSinComp, x => x.monto) },
+            empresaEnCtaCte: { cantidad: empresaEnCtaCte.length, monto: sum(empresaEnCtaCte) },
+            empresaFaltanEnCtaCte: { cantidad: empresaFaltanCtaCte.length, monto: sum(empresaFaltanCtaCte) }
+          }
+        },
+        graficos: {
+          porCampana,
+          distribucionEstado,
+          evolucionDiaria,
+          porBancoOrigen,
+          porLider
+        },
+        ctaCteSinComprobante: ctaSinComp,
+        items
+      });
+    } catch (err) {
+      console.error('Error en GET /api/comprobantes/dashboard:', err);
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
   }
 
   return false;

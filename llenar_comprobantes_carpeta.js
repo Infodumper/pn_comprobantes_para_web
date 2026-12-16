@@ -150,8 +150,15 @@ async function llenarComprobantesCarpeta(targetCampana = '1126') {
 
   let carpetaInsertados = 0;
   let carpetaActualizados = 0;
+  let carpetaRenombrados = 0;
+  let carpetaDuplicadosHash = 0;
   let ocrProcesados = 0;
   let conError = 0;
+
+  const archivosEnDriveSet = new Set(
+    files.map(f => path.relative(campaignFullPath, f.fullPath).replace(/\\/g, '/'))
+  );
+  const hashesVistosEnEscaneo = new Set();
 
   for (const f of files) {
     const fileName = f.name;
@@ -162,6 +169,16 @@ async function llenarComprobantesCarpeta(targetCampana = '1126') {
       const fileBuf = fs.readFileSync(f.fullPath);
       hashArchivo = crypto.createHash('sha256').update(fileBuf).digest('hex');
     } catch (eHash) {}
+
+    // Evitar insertar copias físicas duplicadas dentro de la misma campaña (mismo SHA-256)
+    if (hashArchivo) {
+      if (hashesVistosEnEscaneo.has(hashArchivo)) {
+        carpetaDuplicadosHash++;
+        console.warn(`⚠️ Archivo duplicado por SHA-256 omitido: ${relPath}`);
+        continue;
+      }
+      hashesVistosEnEscaneo.add(hashArchivo);
+    }
 
     // --------------------------------------------------------
     // 1. TABLA comprobantes_carpeta (SOLO carpeta + nombre + disco)
@@ -216,40 +233,71 @@ async function llenarComprobantesCarpeta(targetCampana = '1126') {
     const obsOcr = obsOcrParts.join(' | ');
 
     try {
-      const resCarp = await pool.query(
-        `INSERT INTO comprobantes_carpeta (
-          campana, lider_subcarpeta, nombre, importe, archivo, extension, tamano_bytes, fecha_archivo, hora_archivo, hash_archivo, observaciones, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CURRENT_TIMESTAMP)
-        ON CONFLICT (campana, archivo) DO UPDATE SET
-          lider_subcarpeta = EXCLUDED.lider_subcarpeta,
-          nombre = EXCLUDED.nombre,
-          importe = EXCLUDED.importe,
-          extension = EXCLUDED.extension,
-          tamano_bytes = EXCLUDED.tamano_bytes,
-          fecha_archivo = EXCLUDED.fecha_archivo,
-          hora_archivo = EXCLUDED.hora_archivo,
-          hash_archivo = COALESCE(EXCLUDED.hash_archivo, comprobantes_carpeta.hash_archivo),
-          observaciones = EXCLUDED.observaciones,
-          updated_at = CURRENT_TIMESTAMP
-        RETURNING id_compr_carpeta, (xmax = 0) AS es_insert;`,
-        [
-          normCode,
-          liderSubcarpeta,
-          nombre,
-          importeArchivo,
-          relPath,
-          f.ext,
-          f.size,
-          diskDate.fecha,
-          diskDate.hora,
-          hashArchivo,
-          obsCarpeta
-        ]
-      );
+      let idCarpeta = null;
 
-      const idCarpeta = resCarp.rows[0].id_compr_carpeta;
-      if (resCarp.rows[0].es_insert) carpetaInsertados++;
-      else carpetaActualizados++;
+      // Detectar archivo renombrado/movido por SHA-256 en la misma campaña
+      if (hashArchivo) {
+        const sameHashRes = await pool.query(
+          `SELECT id_compr_carpeta, archivo
+           FROM comprobantes_carpeta
+           WHERE campana = $1 AND hash_archivo = $2 AND archivo <> $3
+           ORDER BY en_drive DESC, id_compr_carpeta ASC
+           LIMIT 1`,
+          [normCode, hashArchivo, relPath]
+        );
+        if (sameHashRes.rows.length > 0 && !archivosEnDriveSet.has(sameHashRes.rows[0].archivo)) {
+          // El nombre anterior ya no existe en Drive: actualizar el registro existente (renombrado/movido)
+          const oldId = sameHashRes.rows[0].id_compr_carpeta;
+          const updRen = await pool.query(
+            `UPDATE comprobantes_carpeta
+             SET archivo = $1, lider_subcarpeta = $2, nombre = $3, importe = $4,
+                 extension = $5, tamano_bytes = $6, fecha_archivo = $7, hora_archivo = $8,
+                 observaciones = $9, en_drive = true, updated_at = CURRENT_TIMESTAMP
+             WHERE id_compr_carpeta = $10
+             RETURNING id_compr_carpeta`,
+            [relPath, liderSubcarpeta, nombre, importeArchivo, f.ext, f.size, diskDate.fecha, diskDate.hora, obsCarpeta, oldId]
+          );
+          idCarpeta = updRen.rows[0].id_compr_carpeta;
+          carpetaRenombrados++;
+        }
+      }
+
+      if (!idCarpeta) {
+        const resCarp = await pool.query(
+          `INSERT INTO comprobantes_carpeta (
+            campana, lider_subcarpeta, nombre, importe, archivo, extension, tamano_bytes, fecha_archivo, hora_archivo, hash_archivo, observaciones, en_drive, updated_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true, CURRENT_TIMESTAMP)
+          ON CONFLICT (campana, archivo) DO UPDATE SET
+            lider_subcarpeta = EXCLUDED.lider_subcarpeta,
+            nombre = EXCLUDED.nombre,
+            importe = EXCLUDED.importe,
+            extension = EXCLUDED.extension,
+            tamano_bytes = EXCLUDED.tamano_bytes,
+            fecha_archivo = EXCLUDED.fecha_archivo,
+            hora_archivo = EXCLUDED.hora_archivo,
+            hash_archivo = COALESCE(EXCLUDED.hash_archivo, comprobantes_carpeta.hash_archivo),
+            observaciones = EXCLUDED.observaciones,
+            en_drive = true,
+            updated_at = CURRENT_TIMESTAMP
+          RETURNING id_compr_carpeta, (xmax = 0) AS es_insert;`,
+          [
+            normCode,
+            liderSubcarpeta,
+            nombre,
+            importeArchivo,
+            relPath,
+            f.ext,
+            f.size,
+            diskDate.fecha,
+            diskDate.hora,
+            hashArchivo,
+            obsCarpeta
+          ]
+        );
+        idCarpeta = resCarp.rows[0].id_compr_carpeta;
+        if (resCarp.rows[0].es_insert) carpetaInsertados++;
+        else carpetaActualizados++;
+      }
 
       await pool.query(
         `INSERT INTO comprobantes_ocr (
@@ -290,19 +338,36 @@ async function llenarComprobantesCarpeta(targetCampana = '1126') {
     }
   }
 
-  // 3. Vincular automáticamente registros manuales que aún no tengan id_compr_carpeta
+  // 2b. Marcar en_drive = false para archivos que ya no existen en la carpeta de Drive (sin borrado físico)
+  const archivosActualesArr = Array.from(archivosEnDriveSet);
+  const resAusentes = await pool.query(
+    `UPDATE comprobantes_carpeta
+     SET en_drive = false, updated_at = CURRENT_TIMESTAMP
+     WHERE campana = $1
+       AND en_drive = true
+       AND NOT (archivo = ANY($2::text[]))`,
+    [normCode, archivosActualesArr]
+  );
+
+  // 3. Vincular automáticamente registros manuales que aún no tengan id_compr_carpeta (respetando 1:1 activo)
   const resVinculo = await pool.query(`
     UPDATE comprobantes_manuales m
     SET id_compr_carpeta = sub.id_compr_carpeta
     FROM (
-      SELECT DISTINCT ON (m2.id_compr_manual)
+      SELECT DISTINCT ON (c.id_compr_carpeta)
         m2.id_compr_manual,
         c.id_compr_carpeta
       FROM comprobantes_manuales m2
       JOIN comprobantes_carpeta c
-        ON REGEXP_REPLACE(UPPER(c.campana), '^C', '') = REGEXP_REPLACE(UPPER(m2.campana), '^C', '')
+        ON c.en_drive = true
+        AND REGEXP_REPLACE(UPPER(c.campana), '^C', '') = REGEXP_REPLACE(UPPER(m2.campana), '^C', '')
       LEFT JOIN comprobantes_ocr o ON o.id_compr_carpeta = c.id_compr_carpeta
-      WHERE m2.id_compr_carpeta IS NULL
+      WHERE m2.estado = 'activo'
+        AND m2.id_compr_carpeta IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM comprobantes_manuales ma
+          WHERE ma.estado = 'activo' AND ma.id_compr_carpeta = c.id_compr_carpeta
+        )
         AND ABS(COALESCE(c.importe, o.importe, -1) - m2.importe) < 1
         AND (
           LOWER(TRIM(COALESCE(o.destino, 'Empresa'))) = LOWER(TRIM(m2.destino))
@@ -313,19 +378,20 @@ async function llenarComprobantesCarpeta(targetCampana = '1126') {
           OR LOWER(TRIM(c.nombre)) LIKE '%' || LOWER(TRIM(m2.nombre)) || '%'
           OR LOWER(TRIM(m2.nombre)) LIKE '%' || LOWER(TRIM(c.nombre)) || '%'
         )
-      ORDER BY m2.id_compr_manual,
-        CASE WHEN LOWER(TRIM(c.nombre)) = LOWER(TRIM(m2.nombre)) THEN 1 ELSE 2 END
+      ORDER BY c.id_compr_carpeta,
+        CASE WHEN LOWER(TRIM(c.nombre)) = LOWER(TRIM(m2.nombre)) THEN 1 ELSE 2 END,
+        m2.id_compr_manual ASC
     ) sub
     WHERE m.id_compr_manual = sub.id_compr_manual;
   `);
 
   console.log(`\n--- Resumen Campaña ${normCode} ---`);
-  console.log(`✓ comprobantes_carpeta: ${carpetaInsertados} insertados, ${carpetaActualizados} actualizados`);
+  console.log(`✓ comprobantes_carpeta: ${carpetaInsertados} insertados, ${carpetaActualizados} actualizados, ${carpetaRenombrados} renombrados, ${resAusentes.rowCount || 0} marcados fuera de Drive, ${carpetaDuplicadosHash} duplicados SHA-256 omitidos`);
   console.log(`✓ comprobantes_ocr:     ${ocrProcesados} registros sincronizados`);
   console.log(`✓ manuales vinculados:  ${resVinculo.rowCount || 0}`);
   console.log(`✗ Con error:            ${conError}`);
 
-  return { campana: normCode, carpetaInsertados, carpetaActualizados, ocrProcesados, vinculados: resVinculo.rowCount || 0, conError };
+  return { campana: normCode, carpetaInsertados, carpetaActualizados, carpetaRenombrados, ausentesDrive: resAusentes.rowCount || 0, duplicadosHash: carpetaDuplicadosHash, ocrProcesados, vinculados: resVinculo.rowCount || 0, conError };
 }
 
 async function sincronizarPortalDesdeRegistroSubidos() {

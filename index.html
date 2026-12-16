@@ -2,6 +2,7 @@
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
+  <script>if (window.self !== window.top) document.documentElement.classList.add('is-embedded');</script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Comprobantes | Costa Atlántica</title>
   
@@ -13,7 +14,7 @@
   <script>
     // Si se accede desde Apache (puerto 80), redirigir directamente al servidor Node.js de v2 en puerto 8086
     if (window.location.port !== "8086" && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")) {
-      window.location.replace("http://" + window.location.hostname + ":8086" + window.location.pathname.replace(/^\/(PNCA2027\/Comprobantes|comprobantes_v2|comprobantes_para_web)/i, "") + window.location.search);
+      window.location.replace("http://" + window.location.hostname + ":8086" + window.location.pathname.replace(/^\/(PNCA2027\/Comprobantes|comprobantes_v2|comprobantes_para_web)/i, "") + window.location.search + window.location.hash);
     }
   </script>
   <link rel="stylesheet" href="../styles/base.css" />
@@ -24,47 +25,12 @@
   <header class="header">
     <div class="header__container">
       <div class="header__brand">
-        <a href="../index.html" class="header__logo-wrap" title="Volver al Portal" aria-label="Volver al Portal" style="text-decoration: none; cursor: pointer;">
-          <img src="assets/logo_costa_atlantica.png" alt="Costa Atlántica" class="header__logo header__logo--ca" />
-        </a>
-        <div class="header__divider" aria-hidden="true"></div>
         <div class="header__titles">
-          <h1 class="header__title">Comprobantes</h1>
+          <h1 class="header__title" style="font-size: 1.85rem;">Comprobantes</h1>
         </div>
       </div>
 
-      <!-- Menú principal: Registrar / Cargar / Ver -->
-      <nav class="nav" aria-label="Navegación principal">
-        <button type="button" class="nav__btn" id="btn-tab-registrar" data-target="seccion-registrar">
-          <svg class="nav__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
-            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
-          </svg>
-          <span>Registrar</span>
-        </button>
-
-        <button type="button" class="nav__btn" id="btn-tab-cargar" data-target="seccion-cargar">
-          <svg class="nav__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-            <polyline points="17 8 12 3 7 8"></polyline>
-            <line x1="12" y1="3" x2="12" y2="15"></line>
-          </svg>
-          <span>Cargar</span>
-        </button>
-
-        <button type="button" class="nav__btn is-active" id="btn-tab-consultar" data-target="seccion-consultar">
-          <svg class="nav__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-            <polyline points="14 2 14 8 20 8"></polyline>
-            <line x1="16" y1="13" x2="8" y2="13"></line>
-            <line x1="16" y1="17" x2="8" y2="17"></line>
-            <polyline points="10 9 9 9 8 9"></polyline>
-          </svg>
-          <span>Ver</span>
-        </button>
-      </nav>
-
-      <!-- Usuario Activo + Volver -->
+      <!-- Usuario Activo -->
       <div style="display:flex; align-items:center; gap:0.65rem;">
         <div class="header__user-badge is-api-ok" id="header-user-badge" title="Usuario activo / API Conectada (Clic para cambiar usuario / Login)" role="button" tabindex="0">
           <span class="user-avatar-icon">👤</span>
@@ -72,196 +38,52 @@
             <span class="header__user-name" id="nav-user-nombre">Paola Estévez</span>
           </div>
         </div>
-        <a href="../index.html" class="btn btn--ghost" style="padding: 0.45rem 0.9rem; font-size: 0.88rem;">Volver</a>
       </div>
     </div>
   </header>
+
+  <!-- Menú principal debajo del Header -->
+  <div class="nav-subheader">
+    <nav class="nav" aria-label="Navegación principal">
+      <button type="button" class="nav__btn" id="btn-tab-registrar" data-target="seccion-registrar">
+        <svg class="nav__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+          <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+        </svg>
+        <span>Registrar</span>
+      </button>
+
+      <button type="button" class="nav__btn" id="btn-tab-cargar" data-target="seccion-cargar">
+        <svg class="nav__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="17 8 12 3 7 8"></polyline>
+          <line x1="12" y1="3" x2="12" y2="15"></line>
+        </svg>
+        <span>Cargar</span>
+      </button>
+
+      <button type="button" class="nav__btn is-active" id="btn-tab-consultar" data-target="seccion-consultar">
+        <svg class="nav__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+          <polyline points="14 2 14 8 20 8"></polyline>
+          <line x1="16" y1="13" x2="8" y2="13"></line>
+          <line x1="16" y1="17" x2="8" y2="17"></line>
+          <polyline points="10 9 9 9 8 9"></polyline>
+        </svg>
+        <span>Acreditados</span>
+      </button>
+    </nav>
+  </div>
 
   <main class="main-container">
     <!-- ========================================================
          VISTA: REGISTRAR (CARGA TOTALMENTE MANUAL v2.0)
          ======================================================== -->
     <section id="seccion-registrar" class="view-panel" style="display: none;">
-      <!-- Tarjeta Formulario de Carga Manual -->
-      <div class="panel-card hero-card" id="card-form-manual">
-        <div class="hero-card__header hero-card__header--compact" id="header-form-manual" style="cursor: pointer; user-select: none;">
-          <div class="hero-card__info" style="display: flex; align-items: center; justify-content: space-between; width: 100%;">
-            <div style="display: flex; align-items: center; gap: 0.65rem;">
-              <span class="badge badge--accent" style="font-size: 0.68rem; padding: 0.15rem 0.45rem;">Carga Manual</span>
-              <h2 class="view-title" style="font-size: 1.25rem; margin: 0;">Registrar Comprobante</h2>
-            </div>
-            <button type="button" class="btn-card-toggle" id="btn-toggle-form-manual" title="Contraer / Expandir formulario" aria-label="Contraer formulario">
-              <span class="toggle-icon">▲</span>
-            </button>
-          </div>
-        </div>
-
-        <div id="body-form-manual" class="card-collapsible-body">
-          <form id="form-registro-manual" class="manual-form" novalidate>
-          <div class="manual-form-grid">
-            <!-- 1. Campaña -->
-            <div class="form-group">
-              <label for="manual-campana" class="form-label">
-                Campaña <span class="required">*</span>
-                <span class="hint-inline">(autocompletada)</span>
-              </label>
-              <div class="input-with-icon">
-                <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-                </svg>
-                <input
-                  type="text"
-                  id="manual-campana"
-                  class="form-control"
-                  placeholder="Ej: 1126"
-                  required
-                  autocomplete="off"
-                />
-              </div>
-            </div>
-
-            <!-- 2. Fecha -->
-            <div class="form-group">
-              <label for="manual-fecha" class="form-label">
-                Fecha <span class="required">*</span>
-              </label>
-              <input
-                type="date"
-                id="manual-fecha"
-                class="form-control"
-                required
-              />
-            </div>
-
-            <!-- 3. Nombre (Cliente) con opción de Agregar Nuevo Cliente -->
-            <div class="form-group form-group--span-2">
-              <div class="form-label-row">
-                <label for="manual-nombre" class="form-label">
-                  Nombre (Cliente) <span class="required">*</span>
-                </label>
-                <button type="button" class="btn-link-action" id="btn-modal-nuevo-cliente">
-                  ➕ Agregar nuevo cliente
-                </button>
-              </div>
-              <div class="autocomplete-container">
-                <div class="input-with-icon">
-                  <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
-                    <circle cx="12" cy="7" r="4"></circle>
-                  </svg>
-                  <input
-                    type="text"
-                    id="manual-nombre"
-                    class="form-control"
-                    placeholder="Escribí para buscar o elegí de la lista (Ej: Vizoso, Perez)..."
-                    required
-                    autocomplete="off"
-                  />
-                  <button type="button" class="btn-autocomplete-toggle" id="btn-toggle-clientes" title="Ver clientes">▼</button>
-                </div>
-                <div id="clientes-autocomplete-dropdown" class="autocomplete-dropdown" hidden></div>
-              </div>
-            </div>
-
-            <!-- 4. Importe -->
-            <div class="form-group">
-              <label for="manual-importe" class="form-label">
-                Importe ($) <span class="required">*</span>
-              </label>
-              <div class="input-with-icon input-with-icon--prefix">
-                <span class="input-prefix">$</span>
-                <input
-                  type="number"
-                  id="manual-importe"
-                  step="0.01"
-                  min="0.01"
-                  class="form-control input-has-prefix"
-                  placeholder="0.00"
-                  required
-                />
-              </div>
-            </div>
-
-            <!-- 5. Destino (Desplegable: Empresa / Paola) -->
-            <div class="form-group">
-              <label for="manual-destino" class="form-label">
-                Destino <span class="required">*</span>
-              </label>
-              <select id="manual-destino" class="form-control form-select" required>
-                <option value="Empresa">🏢 Empresa</option>
-                <option value="Paola">👤 Paola</option>
-              </select>
-            </div>
-
-            <!-- 6. Líder (Desplegable) -->
-            <div class="form-group">
-              <label for="manual-lider" class="form-label">
-                Líder <span class="required">*</span>
-              </label>
-              <select id="manual-lider" class="form-control form-select" required>
-                <option value="ESTEVEZ PAOLA">ESTEVEZ PAOLA</option>
-                <option value="TORRES">TORRES</option>
-                <option value="VIZOSO">VIZOSO</option>
-                <option value="BARROSO STEFANIA">BARROSO STEFANIA</option>
-                <option value="COTA ERICA">COTA ERICA</option>
-                <option value="MONTENEGRO MARIANA">MONTENEGRO MARIANA</option>
-                <option value="NECULMAN CLAUDIA">NECULMAN CLAUDIA</option>
-                <option value="OLMEDO">OLMEDO</option>
-                <option value="SOSA MARCELA">SOSA MARCELA</option>
-              </select>
-            </div>
-
-            <!-- 7. Estado (Desplegable: Activo / Inactivo) -->
-            <div class="form-group">
-              <label for="manual-estado" class="form-label">
-                Estado <span class="required">*</span>
-              </label>
-              <select id="manual-estado" class="form-control form-select" required>
-                <option value="activo" selected>Activo</option>
-                <option value="inactivo">Inactivo</option>
-              </select>
-            </div>
-
-            <!-- 8. Observaciones (Ocupa todo el ancho) -->
-            <div class="form-group form-group--full">
-              <label for="manual-observaciones" class="form-label">
-                Observaciones <span class="hint-inline">(opcional)</span>
-              </label>
-              <div class="input-with-icon">
-                <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                  <polyline points="14 2 14 8 20 8"></polyline>
-                  <line x1="16" y1="13" x2="8" y2="13"></line>
-                  <line x1="16" y1="17" x2="8" y2="17"></line>
-                </svg>
-                <input
-                  type="text"
-                  id="manual-observaciones"
-                  class="form-control"
-                  placeholder="Observaciones o notas adicionales (opcional)..."
-                  autocomplete="off"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div class="manual-form-actions">
-            <button type="submit" class="btn btn--primary btn--lg" id="btn-guardar-manual">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
-                <polyline points="17 21 17 13 7 13 7 21"></polyline>
-                <polyline points="7 3 7 8 15 8"></polyline>
-              </svg>
-              <span>Guardar Registro</span>
-            </button>
-            <button type="button" class="btn btn--outline" id="btn-limpiar-manual">
-              <span>Limpiar</span>
-            </button>
-          </div>
-
-          <div id="estado-registro-manual" class="alert-box" hidden role="status" aria-live="polite"></div>
-        </form>
-        </div> <!-- /#body-form-manual -->
+      <div style="display: flex; align-items: center; justify-content: flex-start; margin-bottom: 0.75rem;">
+        <button type="button" class="btn btn--primary" id="btn-abrir-registrar-comprobante">
+          ➕ Registrar Comprobante
+        </button>
       </div>
 
       <!-- Tarjeta Tabla Propia de Comprobantes Registrados -->
@@ -380,7 +202,6 @@
                   <th class="th-clickable" data-sort="nombre">Nombre (Cliente) <span class="sort-indicator">⇅</span></th>
                   <th class="th-clickable" data-sort="destino">Destino <span class="sort-indicator">⇅</span></th>
                   <th class="th-clickable text-right" data-sort="importe">Importe <span class="sort-indicator">⇅</span></th>
-                  <th class="text-center" style="width: 70px;">Acción</th>
                 </tr>
               </thead>
               <tbody id="tabla-manual-body">
@@ -400,7 +221,7 @@
         <div class="hero-card__header">
           <div class="hero-card__info">
             <span class="badge badge--accent">Consulta de Comprobantes</span>
-            <h2 class="view-title">Ver Comprobantes Cargados</h2>
+            <h2 class="view-title">Comprobantes Acreditados</h2>
             <p class="view-description">
               Ingresá tu DNI para conectarte con la base de Perla Negra y visualizar el listado de comprobantes registrados.
             </p>
@@ -596,71 +417,12 @@
          VISTA 2: CARGAR COMPROBANTES (AUTOMATIZACIÓN POR CAMPAÑA)
          ======================================================== -->
     <section id="seccion-cargar" class="view-panel">
-      <div class="panel-card hero-card">
-        <div class="hero-card__header hero-card__header--compact">
-          <div class="hero-card__info">
-            <span class="badge badge--primary">Automatización</span>
-            <h2 class="view-title">Carga Automática por Campaña</h2>
-          </div>
-          <div class="hero-card__actions">
-            <span class="drive-path-pill" id="drive-base-path-display" title="Google Drive Conectado">
-              📁 DRIVE
-            </span>
-          </div>
-        </div>
-
-        <!-- Contenedor Superior Dividido (Mitad Izquierda: Usuario | Mitad Derecha: Selección de Campaña y Escaneo) -->
-        <div class="campana-header-grid">
-          <!-- Mitad Izquierda: Tarjeta de Usuario Responsable de Subida -->
-          <div class="upload-user-banner" id="banner-usuario-subida">
-            <div class="upload-user-banner__left">
-              <div class="upload-user-banner__icon" aria-hidden="true">👤</div>
-              <div class="upload-user-banner__details">
-                <h3 class="upload-user-banner__name" id="user-subida-nombre">Paola Estévez</h3>
-              </div>
-            </div>
-          </div>
-
-          <!-- Mitad Derecha: Selección de Campaña con Desplegable y Botón Escanear -->
-          <div class="campana-picker-card">
-            <div class="campana-picker-card__select-col">
-              <label for="input-campana-code" class="campana-picker-card__label">Número de Campaña (CnnAA)</label>
-              <div class="input-with-icon">
-                <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-                </svg>
-                <select
-                  id="input-campana-code"
-                  class="form-control form-select"
-                  aria-label="Seleccionar campaña para escanear"
-                >
-                  <option value="">Cargando campañas...</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="campana-picker-card__action-col">
-              <button type="button" class="btn btn--primary btn-escanear-action" id="btn-escanear-campana">
-                <span class="btn__spinner" aria-hidden="true"></span>
-                <svg class="btn__icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="11" cy="11" r="8"></circle>
-                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-                </svg>
-                <span class="btn__label">Escanear Carpeta de Campaña</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Mensajes de estado -->
-        <div id="estado-escanear-campana" class="alert-box" hidden role="status" aria-live="polite"></div>
-      </div>
-
-      <!-- Panel de Resultados del Escaneo de Campaña -->
-      <div id="contenedor-resultado-campana" class="results-container" hidden>
+      <div id="estado-escanear-campana" style="display: none !important;"></div>
+      <!-- Panel de Campaña -->
+      <div id="contenedor-resultado-campana" class="results-container">
         <!-- Resumen de Campaña -->
         <div class="client-summary-card">
-          <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 1rem;">
+          <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 1rem; flex-wrap: wrap;">
           <div class="client-summary__left">
             <div class="client-avatar" style="background-color: var(--verde-suave-light); color: var(--verde-suave);">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -668,7 +430,10 @@
               </svg>
             </div>
             <div class="client-info">
-              <span class="client-info__label">Campaña Escaneada</span>
+              <div style="display: flex; align-items: baseline; gap: 0.6rem;">
+                <span class="client-info__label">Campaña</span>
+                <span id="resumen-campana-mes" style="font-size: 0.82rem; font-weight: 600; color: var(--azul-kaizuna);"></span>
+              </div>
               <h3 class="client-info__name" id="resumen-campana-codigo">1126</h3>
               <p class="client-info__dni" id="resumen-campana-carpeta">Carpeta: —</p>
               <p class="client-info__dni" style="margin-top: 0.2rem; color: var(--azul-kaizuna); font-size: 0.8rem;">
@@ -676,17 +441,39 @@
               </p>
             </div>
           </div>
-          <button type="button" class="btn btn--secondary btn--lg" id="btn-generar-excel-campana" style="flex-shrink: 0;" title="Generar y descargar Excel con el detalle de comprobantes">
-            <span class="btn__spinner" aria-hidden="true"></span>
-            <svg class="btn__icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-              <polyline points="14 2 14 8 20 8"></polyline>
-              <line x1="16" y1="13" x2="8" y2="13"></line>
-              <line x1="16" y1="17" x2="8" y2="17"></line>
-              <polyline points="10 9 9 9 8 9"></polyline>
-            </svg>
-            <span class="btn__label">Exportar Excel</span>
-          </button>
+          <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+            <div class="input-with-icon" style="min-width: 210px;">
+              <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+              </svg>
+              <select
+                id="input-campana-code"
+                class="form-control form-select"
+                aria-label="Seleccionar campaña para escanear"
+              >
+                <option value="">Cargando campañas...</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn--primary" id="btn-escanear-campana" title="Escanear carpeta de la campaña seleccionada">
+              <span class="btn__spinner" aria-hidden="true"></span>
+              <svg class="btn__icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <span class="btn__label">Escanear</span>
+            </button>
+            <button type="button" class="btn btn--secondary btn--lg" id="btn-generar-excel-campana" style="flex-shrink: 0;" title="Generar y descargar Excel con el detalle de comprobantes">
+              <span class="btn__spinner" aria-hidden="true"></span>
+              <svg class="btn__icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="16" y1="13" x2="8" y2="13"></line>
+                <line x1="16" y1="17" x2="8" y2="17"></line>
+                <polyline points="10 9 9 9 8 9"></polyline>
+              </svg>
+              <span class="btn__label">Exportar Excel</span>
+            </button>
+          </div>
           </div>
 
           <!-- Métricas del escaneo + Botones en una sola línea -->
@@ -721,15 +508,6 @@
             <button type="button" class="btn btn--outline btn--lg" id="btn-subir-faltantes" style="display: none;" title="Subir únicamente los comprobantes marcados con la casilla">
               <span class="btn__spinner" aria-hidden="true"></span>
               <span class="btn__label" id="label-subir-seleccionados">Subir Seleccionados</span>
-            </button>
-            <button type="button" class="btn btn--danger btn--lg" id="btn-forzar-subida" style="display: none;" title="Forzar la subida de los comprobantes seleccionados aunque su destino no sea Empresa">
-              <span class="btn__spinner" aria-hidden="true"></span>
-              <svg class="btn__icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-                <line x1="12" y1="9" x2="12" y2="13"></line>
-                <line x1="12" y1="17" x2="12.01" y2="17"></line>
-              </svg>
-              <span class="btn__label" id="label-forzar-subida">Forzar Subida</span>
             </button>
           </div>
           </div>
@@ -833,6 +611,7 @@
                   </div>
                 </th>
                 <th class="text-center" style="width: 80px;">Imagen</th>
+                <th class="text-center" style="width: 80px;" title="Estado de pedido en la campaña">Pedido</th>
                 <th class="text-center" style="width: 90px;" title="Indica si fue cargado manualmente en la pestaña Registrados">Registrado</th>
                 <th class="text-center" style="width: 70px;">Estado</th>
               </tr>
@@ -884,6 +663,206 @@
     </div>
   </div>
 
+  <!-- Modal Registrar Comprobante (Pop-up) -->
+  <div id="modal-registrar-comprobante" class="login-modal-overlay" hidden>
+    <div id="modal-registrar-card" class="login-modal-card" style="max-width: 820px; width: 95%; max-height: 92vh; overflow-y: auto;" role="dialog" aria-modal="true" aria-labelledby="modal-registrar-title">
+      <button type="button" class="login-modal-close" id="btn-cerrar-modal-registrar" aria-label="Cerrar">&times;</button>
+      <div class="login-modal-header" style="text-align: left; margin-bottom: 1rem;">
+        <div style="display: flex; align-items: center; gap: 0.65rem;">
+          <span class="badge badge--accent" style="font-size: 0.68rem; padding: 0.15rem 0.45rem;">Carga Manual</span>
+          <h2 id="modal-registrar-title" class="login-title" style="font-size: 1.35rem; margin: 0;">Registrar Comprobante</h2>
+        </div>
+      </div>
+
+      <div id="modal-registrar-layout" style="display: flex; gap: 1.5rem; align-items: flex-start; flex-wrap: wrap;">
+        <div style="flex: 0 1 420px; min-width: 300px; max-width: 100%;">
+          <form id="form-registro-manual" class="manual-form" novalidate>
+        <div class="manual-form-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
+          <!-- 1. Campaña -->
+          <div class="form-group">
+            <label for="manual-campana" class="form-label">
+              Campaña <span class="required">*</span>
+              <span class="hint-inline">(autocompletada)</span>
+            </label>
+            <div class="input-with-icon">
+              <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+              </svg>
+              <input
+                type="text"
+                id="manual-campana"
+                class="form-control"
+                placeholder="Ej: 1126"
+                required
+                autocomplete="off"
+              />
+            </div>
+          </div>
+
+          <!-- 2. Fecha -->
+          <div class="form-group">
+            <label for="manual-fecha" class="form-label">
+              Fecha <span class="required">*</span>
+            </label>
+            <input
+              type="date"
+              id="manual-fecha"
+              class="form-control"
+              required
+            />
+          </div>
+
+          <!-- 3. Nombre (Cliente) con opción de Agregar Nuevo Cliente -->
+          <div class="form-group form-group--span-2">
+            <div class="form-label-row">
+              <label for="manual-nombre" class="form-label">
+                Nombre (Cliente) <span class="required">*</span>
+              </label>
+              <button type="button" class="btn-link-action" id="btn-modal-nuevo-cliente">
+                ➕ Agregar nuevo cliente
+              </button>
+            </div>
+            <div class="autocomplete-container">
+              <div class="input-with-icon">
+                <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                  <circle cx="12" cy="7" r="4"></circle>
+                </svg>
+                <input
+                  type="text"
+                  id="manual-nombre"
+                  class="form-control"
+                  placeholder="Escribí para buscar o elegí de la lista (Ej: Vizoso, Perez)..."
+                  required
+                  autocomplete="off"
+                />
+                <button type="button" class="btn-autocomplete-toggle" id="btn-toggle-clientes" title="Ver clientes">▼</button>
+              </div>
+              <div id="clientes-autocomplete-dropdown" class="autocomplete-dropdown" hidden></div>
+            </div>
+          </div>
+
+          <!-- 4. Importe -->
+          <div class="form-group">
+            <label for="manual-importe" class="form-label">
+              Importe ($) <span class="required">*</span>
+            </label>
+            <div class="input-with-icon input-with-icon--prefix">
+              <span class="input-prefix">$</span>
+              <input
+                type="number"
+                id="manual-importe"
+                step="0.01"
+                min="0.01"
+                class="form-control input-has-prefix"
+                placeholder="0.00"
+                required
+              />
+            </div>
+          </div>
+
+          <!-- 5. Destino (Desplegable: Empresa / Paola) -->
+          <div class="form-group">
+            <label for="manual-destino" class="form-label">
+              Destino <span class="required">*</span>
+            </label>
+            <select id="manual-destino" class="form-control form-select" required>
+              <option value="Empresa">🏢 Empresa</option>
+              <option value="Paola">👤 Paola</option>
+            </select>
+          </div>
+
+          <!-- 6. Líder (Desplegable) -->
+          <div class="form-group">
+            <label for="manual-lider" class="form-label">
+              Líder <span class="required">*</span>
+            </label>
+            <select id="manual-lider" class="form-control form-select" required>
+              <option value="ESTEVEZ PAOLA">ESTEVEZ PAOLA</option>
+              <option value="TORRES">TORRES</option>
+              <option value="VIZOSO">VIZOSO</option>
+              <option value="BARROSO STEFANIA">BARROSO STEFANIA</option>
+              <option value="COTA ERICA">COTA ERICA</option>
+              <option value="MONTENEGRO MARIANA">MONTENEGRO MARIANA</option>
+              <option value="NECULMAN CLAUDIA">NECULMAN CLAUDIA</option>
+              <option value="OLMEDO">OLMEDO</option>
+              <option value="SOSA MARCELA">SOSA MARCELA</option>
+            </select>
+          </div>
+
+          <!-- 7. Estado (Desplegable: Activo / Inactivo) -->
+          <div class="form-group">
+            <label for="manual-estado" class="form-label">
+              Estado <span class="required">*</span>
+            </label>
+            <select id="manual-estado" class="form-control form-select" required>
+              <option value="activo" selected>Activo</option>
+              <option value="inactivo">Inactivo</option>
+            </select>
+          </div>
+
+          <!-- 8. Observaciones (Ocupa todo el ancho) -->
+          <div class="form-group form-group--full">
+            <label for="manual-observaciones" class="form-label">
+              Observaciones <span class="hint-inline">(opcional)</span>
+            </label>
+            <div class="input-with-icon">
+              <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="16" y1="13" x2="8" y2="13"></line>
+                <line x1="16" y1="17" x2="8" y2="17"></line>
+              </svg>
+              <input
+                type="text"
+                id="manual-observaciones"
+                class="form-control"
+                placeholder="Observaciones o notas adicionales (opcional)..."
+                autocomplete="off"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div class="manual-form-actions">
+          <button type="submit" class="btn btn--primary btn--lg" id="btn-guardar-manual">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+              <polyline points="17 21 17 13 7 13 7 21"></polyline>
+              <polyline points="7 3 7 8 15 8"></polyline>
+            </svg>
+            <span>Guardar Registro</span>
+          </button>
+          <button type="button" class="btn btn--outline" id="btn-limpiar-manual">
+            <span>Limpiar</span>
+          </button>
+        </div>
+
+            <div id="estado-registro-manual" class="alert-box" hidden role="status" aria-live="polite"></div>
+          </form>
+        </div>
+
+        <div id="modal-registrar-preview" hidden style="flex: 1 1 480px; max-width: 100%; border: 1px solid #e2e8f0; border-radius: 12px; background: #f8fafc; padding: 0.75rem; display: none; flex-direction: column; gap: 0.5rem;">
+          <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.8rem; color: #64748b;">
+            <span style="font-weight: 600;">Vista previa del comprobante</span>
+            <a id="modal-registrar-preview-link" href="#" target="_blank" rel="noopener noreferrer" style="color: var(--azul-kaizuna, #0284c7); text-decoration: none; font-weight: 500;">Abrir aparte ↗</a>
+          </div>
+          <div id="modal-registrar-preview-body" style="width: 100%; max-height: 62vh; overflow: auto; display: flex; justify-content: center; align-items: center; background: #fff; border-radius: 8px; border: 1px solid #e2e8f0;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Confirmación de Registro Exitoso -->
+  <div id="modal-registro-exito" class="login-modal-overlay" hidden>
+    <div class="login-modal-card" style="max-width: 440px; width: 92%; text-align: center;" role="dialog" aria-modal="true" aria-labelledby="modal-exito-title">
+      <div style="font-size: 2.5rem; margin-bottom: 0.5rem;">✅</div>
+      <h2 id="modal-exito-title" class="login-title" style="font-size: 1.25rem; margin-bottom: 0.5rem;">Comprobante Registrado</h2>
+      <p id="modal-registro-exito-msg" style="color: #334155; font-size: 0.95rem; margin-bottom: 1.25rem; line-height: 1.45;"></p>
+      <button type="button" class="btn btn--primary" id="btn-cerrar-modal-exito" style="min-width: 130px;">Aceptar</button>
+    </div>
+  </div>
+
   <!-- Modal Agregar Nuevo Cliente -->
   <div id="modal-nuevo-cliente" class="login-modal-overlay" hidden>
     <div class="login-modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-cliente-title">
@@ -911,6 +890,45 @@
     </div>
   </div>
 
-  <script type="module" src="app.js?v=20261201_03"></script>
+  <script type="module" src="app.js?v=20261209_02"></script>
+  <script>
+    (function () {
+      function syncHashView() {
+        var h = (window.location.hash || "").toLowerCase();
+        var map = {
+          "#registrar": "seccion-registrar",
+          "#cargar": "seccion-cargar",
+          "#ver": "seccion-consultar",
+          "#acreditados": "seccion-consultar"
+        };
+        var targetId = map[h];
+        if (!targetId) return;
+        document.querySelectorAll(".view-panel").forEach(function (v) {
+          var active = v.id === targetId;
+          v.classList.toggle("is-active", active);
+          v.style.display = active ? "block" : "none";
+        });
+      }
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", syncHashView);
+      } else {
+        syncHashView();
+      }
+      window.addEventListener("hashchange", syncHashView);
+      window.addEventListener("message", function (e) {
+        if (e.data && e.data.type === "switchView" && e.data.target) {
+          if (typeof window.switchView === "function") {
+            window.switchView(e.data.target);
+          } else {
+            document.querySelectorAll(".view-panel").forEach(function (v) {
+              var active = v.id === e.data.target;
+              v.classList.toggle("is-active", active);
+              v.style.display = active ? "block" : "none";
+            });
+          }
+        }
+      });
+    })();
+  </script>
 </body>
 </html>

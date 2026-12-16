@@ -1,0 +1,1523 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Comprobantes · Panel de Control | PNCA2027</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,500;0,600;0,700;1,600&family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="../styles/base.css?v=20261216a" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <style>
+    .dash-wrap {
+      max-width: 1460px;
+      width: 100%;
+      margin: 0.9rem auto 2rem;
+      padding: 0 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .dash-card {
+      background: var(--blanco);
+      border: 1px solid var(--gris-suave);
+      border-radius: var(--radius-card);
+      box-shadow: var(--shadow-card);
+      padding: 1rem 1.2rem;
+    }
+
+    /* Barra de filtros multi-select */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 0.85rem;
+    }
+    .filter-group {
+      display: flex;
+      flex-direction: column;
+      gap: 0.28rem;
+      position: relative;
+      min-width: 220px;
+    }
+    .filter-group label {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--gris-medio);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .ms-trigger {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.5rem 0.8rem;
+      border: 1px solid #cbd5e1;
+      border-radius: 0.6rem;
+      background: var(--blanco);
+      color: var(--oscuro);
+      font-family: var(--font-body);
+      font-size: 0.88rem;
+      font-weight: 500;
+      cursor: pointer;
+      min-width: 220px;
+      text-align: left;
+      transition: var(--transition);
+    }
+    .ms-trigger:hover, .ms-trigger[aria-expanded="true"] {
+      border-color: var(--azul-kaizuna);
+      box-shadow: 0 0 0 3px rgba(20, 88, 144, 0.1);
+    }
+    .ms-caret {
+      font-size: 0.7rem;
+      color: var(--gris-medio);
+    }
+    .ms-menu {
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      min-width: 250px;
+      max-height: 270px;
+      overflow-y: auto;
+      background: var(--blanco);
+      border: 1px solid #cbd5e1;
+      border-radius: 0.75rem;
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.14);
+      padding: 0.45rem;
+      z-index: 50;
+    }
+    .ms-menu[hidden] { display: none; }
+    .ms-opt {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.4rem 0.55rem;
+      border-radius: 0.45rem;
+      font-size: 0.86rem;
+      cursor: pointer;
+      user-select: none;
+    }
+    .ms-opt:hover { background: var(--azul-kaizuna-light); }
+    .ms-opt--all {
+      border-bottom: 1px solid var(--gris-suave);
+      margin-bottom: 0.25rem;
+      padding-bottom: 0.5rem;
+      font-weight: 600;
+      color: var(--azul-kaizuna);
+    }
+    .ms-opt input {
+      accent-color: var(--azul-kaizuna);
+      width: 15px;
+      height: 15px;
+      cursor: pointer;
+    }
+
+    .filter-actions {
+      display: flex;
+      gap: 0.5rem;
+      margin-left: auto;
+      flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.5rem 0.9rem;
+      border-radius: 0.6rem;
+      border: 1px solid transparent;
+      font-family: var(--font-body);
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: var(--transition);
+    }
+    .btn--primary {
+      background: var(--azul-kaizuna);
+      color: #fff;
+    }
+    .btn--primary:hover { background: var(--azul-kaizuna-hover); }
+    .btn--ghost {
+      background: #f8fafc;
+      border-color: #cbd5e1;
+      color: #334155;
+    }
+    .btn--ghost:hover {
+      background: var(--azul-kaizuna-light);
+      color: var(--azul-kaizuna);
+      border-color: var(--azul-kaizuna);
+    }
+    .btn--sm {
+      padding: 0.26rem 0.55rem;
+      font-size: 0.76rem;
+      border-radius: 0.45rem;
+    }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0.9rem;
+    }
+    @media (max-width: 1180px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 640px) {
+      .kpi-grid { grid-template-columns: 1fr; }
+    }
+
+    .kpi-card {
+      background: var(--blanco);
+      border: 1px solid var(--gris-suave);
+      border-radius: var(--radius-card);
+      box-shadow: var(--shadow-card);
+      padding: 1rem 1.1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      border-top: 4px solid var(--azul-kaizuna);
+      transition: transform 0.18s ease, box-shadow 0.18s ease;
+    }
+    .kpi-card--clickable { cursor: pointer; }
+    .kpi-card--clickable:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 22px rgba(15, 23, 42, 0.08);
+    }
+    .kpi-card--green { border-top-color: #16a34a; }
+    .kpi-card--amber { border-top-color: #d97706; }
+    .kpi-card--red { border-top-color: #dc2626; }
+    .kpi-card--slate { border-top-color: #475569; }
+
+    .kpi-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.4rem;
+    }
+    .kpi-title {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--gris-medio);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .kpi-badge {
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 0.16rem 0.5rem;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .kpi-badge--ok { background: #dcfce7; color: #166534; }
+    .kpi-badge--warn { background: #fef3c7; color: #92400e; }
+    .kpi-badge--miss { background: #fee2e2; color: #991b1b; }
+    .kpi-badge--info { background: var(--azul-kaizuna-light); color: var(--azul-kaizuna); }
+
+    .kpi-main {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+    .kpi-count {
+      font-size: 1.65rem;
+      font-weight: 700;
+      color: var(--oscuro);
+      line-height: 1.1;
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-amount {
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: var(--azul-kaizuna);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kpi-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 0.26rem;
+      border-top: 1px solid #f1f5f9;
+      padding-top: 0.5rem;
+      font-size: 0.8rem;
+      color: #475569;
+    }
+    .kpi-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 0.5rem;
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi-row strong { color: var(--oscuro); }
+    .kpi-row--ok strong { color: #166534; }
+    .kpi-row--warn strong { color: #92400e; }
+    .kpi-row--miss strong { color: #991b1b; }
+
+    /* Gráficos 2x2 */
+    .charts-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1rem;
+    }
+    @media (max-width: 1024px) {
+      .charts-grid { grid-template-columns: 1fr; }
+    }
+    .chart-card {
+      background: var(--blanco);
+      border: 1px solid var(--gris-suave);
+      border-radius: var(--radius-card);
+      box-shadow: var(--shadow-card);
+      padding: 1rem 1.15rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+    }
+    .chart-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+    .chart-title {
+      font-family: var(--font-heading);
+      font-size: 1.15rem;
+      font-weight: 700;
+      color: var(--azul-kaizuna);
+    }
+    .chart-sub {
+      font-size: 0.78rem;
+      color: var(--gris-medio);
+    }
+    .chart-toggle {
+      display: inline-flex;
+      background: #f1f5f9;
+      border-radius: 0.5rem;
+      padding: 2px;
+      gap: 2px;
+    }
+    .chart-toggle button {
+      border: none;
+      background: transparent;
+      padding: 0.25rem 0.6rem;
+      border-radius: 0.4rem;
+      font-family: var(--font-body);
+      font-size: 0.76rem;
+      font-weight: 600;
+      color: #475569;
+      cursor: pointer;
+    }
+    .chart-toggle button.is-active {
+      background: var(--blanco);
+      color: var(--azul-kaizuna);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+    .chart-box {
+      position: relative;
+      height: 260px;
+      width: 100%;
+    }
+
+    /* Tabla de gestión */
+    .tbl-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.7rem;
+    }
+    .tbl-title {
+      font-family: var(--font-heading);
+      font-size: 1.25rem;
+      font-weight: 700;
+      color: var(--azul-kaizuna);
+    }
+    .quick-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-bottom: 0.75rem;
+    }
+    .qpill {
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #334155;
+      border-radius: 999px;
+      padding: 0.28rem 0.72rem;
+      font-family: var(--font-body);
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: var(--transition);
+    }
+    .qpill:hover {
+      border-color: var(--azul-kaizuna);
+      color: var(--azul-kaizuna);
+    }
+    .qpill.is-active {
+      background: var(--azul-kaizuna);
+      color: #fff;
+      border-color: var(--azul-kaizuna);
+    }
+    .tbl-search {
+      padding: 0.44rem 0.75rem;
+      border: 1px solid #cbd5e1;
+      border-radius: 0.6rem;
+      font-family: var(--font-body);
+      font-size: 0.86rem;
+      min-width: 240px;
+    }
+    .tbl-search:focus {
+      outline: none;
+      border-color: var(--azul-kaizuna);
+      box-shadow: 0 0 0 3px rgba(20, 88, 144, 0.12);
+    }
+
+    .table-wrap {
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      max-height: 460px;
+    }
+    table.dash-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.84rem;
+    }
+    table.dash-table thead th {
+      background: #f8fafc;
+      color: #334155;
+      font-weight: 700;
+      padding: 0.58rem 0.65rem;
+      border-bottom: 1px solid #e2e8f0;
+      text-align: left;
+      white-space: nowrap;
+      cursor: pointer;
+      user-select: none;
+    }
+    table.dash-table thead th:hover {
+      background: #eff6ff;
+      color: var(--azul-kaizuna);
+    }
+    table.dash-table th.num, table.dash-table td.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    table.dash-table th.ctr, table.dash-table td.ctr {
+      text-align: center;
+    }
+    table.dash-table tbody td {
+      padding: 0.48rem 0.65rem;
+      border-bottom: 1px solid #f1f5f9;
+      white-space: nowrap;
+      color: var(--oscuro);
+    }
+    table.dash-table tbody tr:hover { background: #f8fafc; }
+    table.dash-table tbody tr.row-warn { background: #fff7ed; }
+    table.dash-table tbody tr.row-miss { background: #fef2f2; }
+
+    .flag {
+      display: inline-block;
+      padding: 0.14rem 0.48rem;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 700;
+    }
+    .flag--ok { background: #dcfce7; color: #166534; }
+    .flag--warn { background: #fef3c7; color: #92400e; }
+    .flag--miss { background: #fee2e2; color: #991b1b; }
+    .flag--muted { background: #f1f5f9; color: #64748b; }
+
+    .dest-select {
+      padding: 0.2rem 0.4rem;
+      border: 1px solid #cbd5e1;
+      border-radius: 0.45rem;
+      font-family: var(--font-body);
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: #fff;
+      cursor: pointer;
+    }
+    .dest-select--emp { color: #166534; border-color: #86efac; background: #f0fdf4; }
+    .dest-select--otro { color: #92400e; border-color: #fcd34d; background: #fffbeb; }
+
+    .alert-box {
+      margin-top: 0.85rem;
+      border: 1px solid #fecaca;
+      background: #fef2f2;
+      border-radius: 0.75rem;
+      padding: 0.75rem 1rem;
+      font-size: 0.84rem;
+      color: #991b1b;
+    }
+    .alert-box summary {
+      cursor: pointer;
+      font-weight: 700;
+    }
+    .alert-list {
+      margin-top: 0.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      color: #7f1d1d;
+    }
+
+    /* Modal registro rápido */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+      padding: 1rem;
+    }
+    .modal-backdrop[hidden] { display: none; }
+    .modal-panel {
+      background: var(--blanco);
+      border-radius: 1rem;
+      width: 100%;
+      max-width: 460px;
+      padding: 1.25rem 1.35rem;
+      box-shadow: 0 20px 45px rgba(15, 23, 42, 0.25);
+    }
+    .modal-title {
+      font-family: var(--font-heading);
+      font-size: 1.3rem;
+      color: var(--azul-kaizuna);
+      margin-bottom: 0.85rem;
+    }
+    .modal-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.7rem;
+    }
+    .modal-field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.22rem;
+    }
+    .modal-field--full { grid-column: 1 / -1; }
+    .modal-field label {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--gris-medio);
+    }
+    .modal-field input, .modal-field select {
+      padding: 0.46rem 0.65rem;
+      border: 1px solid #cbd5e1;
+      border-radius: 0.55rem;
+      font-family: var(--font-body);
+      font-size: 0.88rem;
+    }
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 0.5rem;
+      margin-top: 1rem;
+    }
+
+    .dash-status {
+      text-align: center;
+      padding: 1.5rem;
+      color: var(--gris-medio);
+      font-size: 0.9rem;
+    }
+    .toast {
+      position: fixed;
+      right: 1.25rem;
+      bottom: 1.25rem;
+      background: #0f172a;
+      color: #fff;
+      padding: 0.65rem 1rem;
+      border-radius: 0.65rem;
+      font-size: 0.85rem;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.2);
+      z-index: 200;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+    .toast.is-show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="pnca-page-title-bar">
+    <h1 class="pnca-page-title">Comprobantes · Panel de Control</h1>
+  </div>
+
+  <div class="dash-wrap">
+    <!-- Filtros -->
+    <div class="dash-card">
+      <div class="filter-bar">
+        <div class="filter-group" id="ms-campana-wrap">
+          <label>Campaña</label>
+          <button type="button" class="ms-trigger" id="ms-campana-btn" aria-expanded="false">
+            <span id="ms-campana-lbl">Todas las campañas</span>
+            <span class="ms-caret">▼</span>
+          </button>
+          <div class="ms-menu" id="ms-campana-menu" hidden></div>
+        </div>
+
+        <div class="filter-group" id="ms-lider-wrap">
+          <label>Líder</label>
+          <button type="button" class="ms-trigger" id="ms-lider-btn" aria-expanded="false">
+            <span id="ms-lider-lbl">Todos los líderes</span>
+            <span class="ms-caret">▼</span>
+          </button>
+          <div class="ms-menu" id="ms-lider-menu" hidden></div>
+        </div>
+
+        <div class="filter-actions">
+          <button type="button" class="btn btn--primary" id="btn-refresh">↻ Actualizar</button>
+          <button type="button" class="btn btn--ghost" id="btn-clear-filters">Limpiar filtros</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- KPI Cards -->
+    <div class="kpi-grid">
+      <!-- 1. Archivos en Carpeta -->
+      <div class="kpi-card kpi-card--clickable" id="card-ctrl-drive" title="Clic para ver los archivos de Carpeta que no están Registrados o Cargados">
+        <div class="kpi-top">
+          <span class="kpi-title">Carpetas Drive (Comprobantes)</span>
+          <span class="kpi-badge kpi-badge--info" id="kpi-drive-badge">Drive</span>
+        </div>
+        <div class="kpi-main">
+          <span class="kpi-count" id="kpi-drive-cant">—</span>
+          <span class="kpi-amount" id="kpi-drive-monto">$ 0</span>
+        </div>
+        <div class="kpi-rows">
+          <div class="kpi-row"><span>Sincronizados en BD</span><strong id="kpi-bd-info">—</strong></div>
+          <div class="kpi-row"><span>Pendientes de escanear</span><strong id="kpi-drive-diff">—</strong></div>
+        </div>
+      </div>
+
+      <!-- 2. Registrados y Cargados -->
+      <div class="kpi-card kpi-card--slate kpi-card--clickable" id="card-ctrl-reg" title="Clic para ver los Registrados que no están en la carpeta">
+        <div class="kpi-top">
+          <span class="kpi-title">Registrados / Cargados</span>
+          <span class="kpi-badge kpi-badge--info" id="kpi-reg-badge">Sistema</span>
+        </div>
+        <div class="kpi-main">
+          <span class="kpi-count" id="kpi-reg-cant">—</span>
+          <span class="kpi-amount" id="kpi-reg-monto">$ 0</span>
+        </div>
+        <div class="kpi-rows">
+          <div class="kpi-row"><span>Manuales Empresa / Otros</span><strong id="kpi-reg-split">—</strong></div>
+          <div class="kpi-row"><span>Cargados (Subidos Portal)</span><strong id="kpi-sub-info">—</strong></div>
+        </div>
+      </div>
+
+      <!-- 3. Control Empresa -> Acreditados -->
+      <div class="kpi-card kpi-card--clickable" id="card-ctrl-ver" title="Clic para filtrar los comprobantes Empresa que faltan en Acreditados">
+        <div class="kpi-top">
+          <span class="kpi-title">Control Empresa → Acreditados</span>
+          <span class="kpi-badge kpi-badge--info" id="kpi-ver-badge">…</span>
+        </div>
+        <div class="kpi-main">
+          <span class="kpi-count" id="kpi-ver-ok-cant">—</span>
+          <span class="kpi-amount" id="kpi-ver-ok-monto">$ 0</span>
+        </div>
+        <div class="kpi-rows">
+          <div class="kpi-row"><span>Total grabados Empresa</span><strong id="kpi-ver-emp-total">—</strong></div>
+          <div class="kpi-row kpi-row--miss"><span>Faltan en Acreditados</span><strong id="kpi-ver-faltan">—</strong></div>
+        </div>
+      </div>
+
+      <!-- 4. Control Empresa -> Cuentas Corrientes -->
+      <div class="kpi-card kpi-card--clickable" id="card-ctrl-cc" title="Clic para filtrar los comprobantes Empresa que faltan en Cuenta Corriente">
+        <div class="kpi-top">
+          <span class="kpi-title">Control → Cuenta Corriente</span>
+          <span class="kpi-badge kpi-badge--info" id="kpi-cc-badge">…</span>
+        </div>
+        <div class="kpi-main">
+          <span class="kpi-count" id="kpi-cc-cant">—</span>
+          <span class="kpi-amount" id="kpi-cc-monto">$ 0</span>
+        </div>
+        <div class="kpi-rows">
+          <div class="kpi-row kpi-row--ok"><span>Conciliados (Exacto / Monto)</span><strong id="kpi-cc-conc">—</strong></div>
+          <div class="kpi-row kpi-row--miss"><span>Empresa sin acreditar</span><strong id="kpi-cc-faltan">—</strong></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tabla de Gestión y Auditoría -->
+    <div class="dash-card">
+      <div class="tbl-head">
+        <div>
+          <div class="tbl-title">Matriz de Control y Gestión por Comprobante</div>
+          <div class="chart-sub">Cambiá el destino o registrá faltantes directamente desde la tabla</div>
+        </div>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+          <input type="search" id="tbl-q" class="tbl-search" placeholder="Buscar cliente, campaña, líder, archivo..." autocomplete="off" />
+          <button type="button" class="btn btn--ghost" id="btn-export-xlsx">⬇ Exportar Excel</button>
+        </div>
+      </div>
+
+      <div class="quick-pills" id="quick-pills">
+        <button type="button" class="qpill is-active" data-q="todos">Todos (<span id="qp-todos">0</span>)</button>
+        <button type="button" class="qpill" data-q="empresa">Solo Empresa (<span id="qp-empresa">0</span>)</button>
+        <button type="button" class="qpill" data-q="falta_ver">Faltan en Acreditados (<span id="qp-ver">0</span>)</button>
+        <button type="button" class="qpill" data-q="falta_cc">Faltan en Cta. Cte. (<span id="qp-cc">0</span>)</button>
+        <button type="button" class="qpill" data-q="sin_archivo">Registrados sin Carpeta (<span id="qp-sinarch">0</span>)</button>
+        <button type="button" class="qpill" data-q="sin_reg_o_cargar">En Carpeta sin Registrar/Cargar (<span id="qp-sinreg">0</span>)</button>
+      </div>
+
+      <div id="dash-status" class="dash-status">Cargando panel de control...</div>
+
+      <div class="table-wrap" id="tbl-wrap" hidden>
+        <table class="dash-table">
+          <thead>
+            <tr>
+              <th data-sort="campana">Campaña</th>
+              <th data-sort="fecha">Fecha</th>
+              <th data-sort="lider">Líder</th>
+              <th data-sort="cliente">Cliente</th>
+              <th data-sort="destino">Destino</th>
+              <th class="num" data-sort="importe">Importe</th>
+              <th class="ctr" data-sort="tieneCarpeta">Carpeta</th>
+              <th class="ctr" data-sort="tieneManual">Registrado</th>
+              <th class="ctr" data-sort="enSubidos">Subido</th>
+              <th class="ctr" data-sort="enVer">Acreditados</th>
+              <th class="ctr" data-sort="estadoCtaCte">Cta. Cte.</th>
+              <th>Gestión</th>
+            </tr>
+          </thead>
+          <tbody id="tbl-tbody"></tbody>
+        </table>
+      </div>
+
+      <details class="alert-box" id="cc-sin-comp-box" hidden>
+        <summary id="cc-sin-comp-summary">Pagos en Cuenta Corriente sin comprobante asociado</summary>
+        <div class="alert-list" id="cc-sin-comp-list"></div>
+      </details>
+    </div>
+
+    <!-- 4 Gráficos -->
+    <div class="charts-grid">
+      <div class="chart-card">
+        <div class="chart-head">
+          <div>
+            <div class="chart-title">Comparativa de Etapas por Campaña</div>
+            <div class="chart-sub">Drive vs. Empresa vs. Subidos vs. Acreditados vs. Cuenta Corriente</div>
+          </div>
+          <div class="chart-toggle" id="toggle-g1">
+            <button type="button" class="is-active" data-mode="monto">Importe ($)</button>
+            <button type="button" data-mode="cantidad">Cantidad</button>
+          </div>
+        </div>
+        <div class="chart-box"><canvas id="chart-etapas"></canvas></div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-head">
+          <div>
+            <div class="chart-title">Estado y Cobertura de Comprobantes</div>
+            <div class="chart-sub">Empresa en Acreditados · Empresa pendiente · Paola/Otros · Sin Archivo</div>
+          </div>
+        </div>
+        <div class="chart-box"><canvas id="chart-estado"></canvas></div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-head">
+          <div>
+            <div class="chart-title">Evolución Diaria: Empresa vs. Cuenta Corriente</div>
+            <div class="chart-sub">Importe diario de comprobantes Empresa frente a pagos imputados en Excel</div>
+          </div>
+        </div>
+        <div class="chart-box"><canvas id="chart-diario"></canvas></div>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-head">
+          <div>
+            <div class="chart-title" id="g4-title">Distribución por Banco / Billetera Origen</div>
+            <div class="chart-sub" id="g4-sub">Importe acumulado según lectura OCR</div>
+          </div>
+          <div class="chart-toggle" id="toggle-g4">
+            <button type="button" class="is-active" data-mode="banco">Por Banco</button>
+            <button type="button" data-mode="lider">Por Líder</button>
+          </div>
+        </div>
+        <div class="chart-box"><canvas id="chart-ranking"></canvas></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Registro Rápido -->
+  <div class="modal-backdrop" id="modal-reg" hidden>
+    <div class="modal-panel">
+      <h2 class="modal-title">Registrar Comprobante</h2>
+      <form id="form-reg-rapido">
+        <div class="modal-grid">
+          <div class="modal-field">
+            <label for="mr-campana">Campaña</label>
+            <input id="mr-campana" required />
+          </div>
+          <div class="modal-field">
+            <label for="mr-fecha">Fecha</label>
+            <input id="mr-fecha" type="date" required />
+          </div>
+          <div class="modal-field modal-field--full">
+            <label for="mr-nombre">Cliente</label>
+            <input id="mr-nombre" required />
+          </div>
+          <div class="modal-field">
+            <label for="mr-importe">Importe ($)</label>
+            <input id="mr-importe" type="number" step="0.01" required />
+          </div>
+          <div class="modal-field">
+            <label for="mr-destino">Destino</label>
+            <select id="mr-destino">
+              <option value="Empresa">Empresa</option>
+              <option value="Paola">Paola</option>
+            </select>
+          </div>
+          <div class="modal-field modal-field--full">
+            <label for="mr-lider">Líder</label>
+            <input id="mr-lider" required />
+          </div>
+          <div class="modal-field modal-field--full">
+            <label for="mr-obs">Observaciones</label>
+            <input id="mr-obs" placeholder="Opcional..." />
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn--ghost" id="mr-cancel">Cancelar</button>
+          <button type="submit" class="btn btn--primary" id="mr-save">Guardar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      const apiBase = `${window.location.protocol}//${window.location.hostname}:8086`;
+
+      const fmtMoney = new Intl.NumberFormat('es-AR', {
+        style: 'currency', currency: 'ARS', minimumFractionDigits: 0, maximumFractionDigits: 0
+      });
+      const fmtMoney2 = new Intl.NumberFormat('es-AR', {
+        style: 'currency', currency: 'ARS', minimumFractionDigits: 2, maximumFractionDigits: 2
+      });
+      const fmtInt = new Intl.NumberFormat('es-AR');
+
+      function esc(v) {
+        return String(v ?? '')
+          .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      }
+      function fmtFecha(iso) {
+        if (!iso) return '—';
+        const p = String(iso).split('-');
+        return p.length === 3 ? `${p[2]}-${p[1]}-${p[0].slice(-2)}` : iso;
+      }
+      function showToast(msg) {
+        const el = document.getElementById('toast');
+        el.textContent = msg;
+        el.classList.add('is-show');
+        clearTimeout(showToast._t);
+        showToast._t = setTimeout(() => el.classList.remove('is-show'), 2800);
+      }
+
+      // Estado global
+      const state = {
+        campanasDisponibles: [],
+        lideresDisponibles: [],
+        selCampanas: new Set(), // vacío = todas
+        selLideres: new Set(),  // vacío = todos
+        data: null,
+        quickFilter: 'todos',
+        search: '',
+        sortField: 'fecha',
+        sortDir: 'desc',
+        g1Mode: 'monto',
+        g4Mode: 'banco',
+        charts: {}
+      };
+
+      // Multi-select component
+      function buildMultiSelect(menuEl, btnLblEl, items, selectedSet, labelAll, labelUnit, onChange) {
+        const allChecked = selectedSet.size === 0;
+        let html = `
+          <label class="ms-opt ms-opt--all">
+            <input type="checkbox" data-all="1" ${allChecked ? 'checked' : ''} />
+            <span>${esc(labelAll)} (${items.length})</span>
+          </label>
+        `;
+        html += items.map(val => `
+          <label class="ms-opt">
+            <input type="checkbox" value="${esc(val)}" ${selectedSet.has(val) ? 'checked' : ''} />
+            <span>${esc(val)}</span>
+          </label>
+        `).join('');
+        menuEl.innerHTML = html;
+
+        const updateLabel = () => {
+          if (selectedSet.size === 0) {
+            btnLblEl.textContent = labelAll;
+          } else if (selectedSet.size <= 2) {
+            btnLblEl.textContent = Array.from(selectedSet).join(', ');
+          } else {
+            btnLblEl.textContent = `${selectedSet.size} ${labelUnit}`;
+          }
+        };
+        updateLabel();
+
+        menuEl.querySelectorAll('input[type="checkbox"]').forEach(chk => {
+          chk.addEventListener('change', () => {
+            if (chk.dataset.all) {
+              selectedSet.clear();
+              menuEl.querySelectorAll('input[type="checkbox"]:not([data-all])').forEach(c => c.checked = false);
+              chk.checked = true;
+            } else {
+              if (chk.checked) selectedSet.add(chk.value);
+              else selectedSet.delete(chk.value);
+              const allChk = menuEl.querySelector('input[data-all]');
+              if (allChk) allChk.checked = selectedSet.size === 0;
+            }
+            updateLabel();
+            onChange();
+          });
+        });
+      }
+
+      function setupDropdown(btnId, menuId) {
+        const btn = document.getElementById(btnId);
+        const menu = document.getElementById(menuId);
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const open = menu.hidden;
+          document.querySelectorAll('.ms-menu').forEach(m => m.hidden = true);
+          document.querySelectorAll('.ms-trigger').forEach(b => b.setAttribute('aria-expanded', 'false'));
+          menu.hidden = !open;
+          btn.setAttribute('aria-expanded', String(open));
+        });
+        menu.addEventListener('click', e => e.stopPropagation());
+      }
+      setupDropdown('ms-campana-btn', 'ms-campana-menu');
+      setupDropdown('ms-lider-btn', 'ms-lider-menu');
+      document.addEventListener('click', () => {
+        document.querySelectorAll('.ms-menu').forEach(m => m.hidden = true);
+        document.querySelectorAll('.ms-trigger').forEach(b => b.setAttribute('aria-expanded', 'false'));
+      });
+
+      // Render KPIs
+      function renderKPIs(k) {
+        // 1. Drive
+        document.getElementById('kpi-drive-cant').textContent = fmtInt.format(k.carpetaDrive.cantidad);
+        document.getElementById('kpi-drive-monto').textContent = fmtMoney.format(k.carpetaDrive.monto);
+        document.getElementById('kpi-bd-info').textContent = `${fmtInt.format(k.carpetaBd.cantidad)} · ${fmtMoney.format(k.carpetaBd.monto)}`;
+        const diffDrive = k.carpetaDrive.cantidad - k.carpetaBd.cantidad;
+        document.getElementById('kpi-drive-diff').textContent = diffDrive > 0 ? `${diffDrive} sin escanear` : 'Al día';
+
+        // 2. Registrados / Cargados
+        document.getElementById('kpi-reg-cant').textContent = fmtInt.format(k.registrados.cantidad);
+        document.getElementById('kpi-reg-monto').textContent = fmtMoney.format(k.registrados.monto);
+        document.getElementById('kpi-reg-split').textContent =
+          `${k.registrados.empresaCantidad} Emp (${fmtMoney.format(k.registrados.empresaMonto)}) · ${k.registrados.otrosCantidad} Otros`;
+        document.getElementById('kpi-sub-info').textContent =
+          `${fmtInt.format(k.cargados.cantidad)} · ${fmtMoney.format(k.cargados.monto)}`;
+
+        // 3. Control Empresa -> Ver
+        const v = k.verificacionVer;
+        const pctVer = v.empresaTotal.cantidad > 0 ? Math.round((v.enVer.cantidad / v.empresaTotal.cantidad) * 100) : 100;
+        const cardVer = document.getElementById('card-ctrl-ver');
+        const badgeVer = document.getElementById('kpi-ver-badge');
+        cardVer.classList.remove('kpi-card--green', 'kpi-card--amber', 'kpi-card--red');
+        badgeVer.classList.remove('kpi-badge--ok', 'kpi-badge--warn', 'kpi-badge--miss');
+        if (v.faltanEnVer.cantidad === 0) {
+          cardVer.classList.add('kpi-card--green');
+          badgeVer.classList.add('kpi-badge--ok');
+          badgeVer.textContent = '✓ 100% Acreditados';
+        } else {
+          cardVer.classList.add(pctVer >= 70 ? 'kpi-card--amber' : 'kpi-card--red');
+          badgeVer.classList.add(pctVer >= 70 ? 'kpi-badge--warn' : 'kpi-badge--miss');
+          badgeVer.textContent = `${pctVer}% cubierto`;
+        }
+        document.getElementById('kpi-ver-ok-cant').textContent = `${fmtInt.format(v.enVer.cantidad)} / ${fmtInt.format(v.empresaTotal.cantidad)}`;
+        document.getElementById('kpi-ver-ok-monto').textContent = fmtMoney.format(v.enVer.monto);
+        document.getElementById('kpi-ver-emp-total').textContent = `${fmtInt.format(v.empresaTotal.cantidad)} · ${fmtMoney.format(v.empresaTotal.monto)}`;
+        document.getElementById('kpi-ver-faltan').textContent = `${fmtInt.format(v.faltanEnVer.cantidad)} · ${fmtMoney.format(v.faltanEnVer.monto)}`;
+
+        // 4. Control Empresa -> Cuenta Corriente
+        const cc = k.verificacionCtaCte;
+        const cardCc = document.getElementById('card-ctrl-cc');
+        const badgeCc = document.getElementById('kpi-cc-badge');
+        cardCc.classList.remove('kpi-card--green', 'kpi-card--amber', 'kpi-card--red');
+        badgeCc.classList.remove('kpi-badge--ok', 'kpi-badge--warn', 'kpi-badge--miss');
+        if (cc.empresaFaltanEnCtaCte.cantidad === 0 && cc.sinComprobanteEnCtaCte.cantidad === 0 && cc.imputadosCtaCte.cantidad > 0) {
+          cardCc.classList.add('kpi-card--green');
+          badgeCc.classList.add('kpi-badge--ok');
+          badgeCc.textContent = '✓ Conciliado';
+        } else if (cc.imputadosCtaCte.cantidad === 0) {
+          cardCc.classList.add('kpi-card--amber');
+          badgeCc.classList.add('kpi-badge--warn');
+          badgeCc.textContent = 'Sin Excel';
+        } else {
+          cardCc.classList.add(cc.sinComprobanteEnCtaCte.cantidad > 0 ? 'kpi-card--red' : 'kpi-card--amber');
+          badgeCc.classList.add(cc.sinComprobanteEnCtaCte.cantidad > 0 ? 'kpi-badge--miss' : 'kpi-badge--warn');
+          badgeCc.textContent = cc.sinComprobanteEnCtaCte.cantidad > 0
+            ? `${cc.sinComprobanteEnCtaCte.cantidad} sin comp.`
+            : `${cc.empresaFaltanEnCtaCte.cantidad} pend.`;
+        }
+        document.getElementById('kpi-cc-cant').textContent = `${fmtInt.format(cc.imputadosCtaCte.cantidad)} pagos`;
+        document.getElementById('kpi-cc-monto').textContent = fmtMoney.format(cc.imputadosCtaCte.monto);
+        document.getElementById('kpi-cc-conc').textContent =
+          `${cc.conciliados.coinciden} ex. / ${cc.conciliados.soloMonto} m. · ${fmtMoney.format(cc.conciliados.monto)}`;
+        document.getElementById('kpi-cc-faltan').textContent =
+          `${fmtInt.format(cc.empresaFaltanEnCtaCte.cantidad)} · ${fmtMoney.format(cc.empresaFaltanEnCtaCte.monto)}`;
+      }
+
+      // Render 4 gráficos
+      function destroyChart(key) {
+        if (state.charts[key]) {
+          state.charts[key].destroy();
+          state.charts[key] = null;
+        }
+      }
+
+      function renderCharts(g) {
+        if (typeof Chart === 'undefined') return;
+
+        // G1: Etapas por campaña
+        destroyChart('etapas');
+        const isMonto = state.g1Mode === 'monto';
+        const labels1 = g.porCampana.map(r => r.campana);
+        state.charts.etapas = new Chart(document.getElementById('chart-etapas'), {
+          type: 'bar',
+          data: {
+            labels: labels1,
+            datasets: [
+              { label: 'Carpeta Drive', data: g.porCampana.map(r => isMonto ? r.driveMonto : r.driveCant), backgroundColor: '#94a3b8' },
+              { label: 'Grabados Empresa', data: g.porCampana.map(r => isMonto ? r.empresaMonto : r.empresaCant), backgroundColor: '#145890' },
+              { label: 'Subidos Portal', data: g.porCampana.map(r => isMonto ? r.subidosMonto : r.subidosCant), backgroundColor: '#0284c7' },
+              { label: 'Acreditados (Portal)', data: g.porCampana.map(r => isMonto ? r.verMonto : r.verCant), backgroundColor: '#16a34a' },
+              { label: 'Cuenta Corriente', data: g.porCampana.map(r => isMonto ? r.ctaCteMonto : r.ctaCteCant), backgroundColor: '#d97706' }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } },
+              tooltip: {
+                callbacks: {
+                  label: (ctx) => `${ctx.dataset.label}: ${isMonto ? fmtMoney.format(ctx.raw) : fmtInt.format(ctx.raw)}`
+                }
+              }
+            },
+            scales: {
+              y: {
+                beginAtZero: true,
+                ticks: { callback: (v) => isMonto ? '$' + (v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : (v >= 1e3 ? (v / 1e3).toFixed(0) + 'k' : v)) : v }
+              }
+            }
+          }
+        });
+
+        // G2: Dona Estado y cobertura
+        destroyChart('estado');
+        const d = g.distribucionEstado;
+        state.charts.estado = new Chart(document.getElementById('chart-estado'), {
+          type: 'doughnut',
+          data: {
+            labels: [
+              `Empresa Acreditados (${d.empresaEnVer.cantidad})`,
+              `Empresa falta Acreditar (${d.empresaFaltaVer.cantidad})`,
+              `Paola / Otros (${d.paolaOtros.cantidad})`,
+              `Sin Archivo (${d.sinArchivo.cantidad})`
+            ],
+            datasets: [{
+              data: [d.empresaEnVer.monto, d.empresaFaltaVer.monto, d.paolaOtros.monto, d.sinArchivo.monto],
+              backgroundColor: ['#16a34a', '#dc2626', '#f59e0b', '#64748b'],
+              borderWidth: 2,
+              borderColor: '#ffffff'
+            }]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            cutout: '58%',
+            plugins: {
+              legend: { position: 'right', labels: { boxWidth: 12, font: { size: 11 } } },
+              tooltip: { callbacks: { label: (ctx) => `${ctx.label}: ${fmtMoney.format(ctx.raw)}` } }
+            }
+          }
+        });
+
+        // G3: Evolución diaria
+        destroyChart('diario');
+        state.charts.diario = new Chart(document.getElementById('chart-diario'), {
+          type: 'line',
+          data: {
+            labels: g.evolucionDiaria.map(r => fmtFecha(r.fecha)),
+            datasets: [
+              {
+                label: 'Comprobantes Empresa',
+                data: g.evolucionDiaria.map(r => r.empresaMonto),
+                borderColor: '#145890',
+                backgroundColor: 'rgba(20, 88, 144, 0.12)',
+                fill: true,
+                tension: 0.28,
+                pointRadius: 3
+              },
+              {
+                label: 'Imputados Cuenta Corriente',
+                data: g.evolucionDiaria.map(r => r.ctaCteMonto),
+                borderColor: '#16a34a',
+                backgroundColor: 'rgba(22, 163, 74, 0.12)',
+                fill: true,
+                tension: 0.28,
+                pointRadius: 3
+              }
+            ]
+          },
+          options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } },
+              tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${fmtMoney.format(ctx.raw)}` } }
+            },
+            scales: {
+              y: {
+                beginAtZero: true,
+                ticks: { callback: (v) => '$' + (v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : (v >= 1e3 ? (v / 1e3).toFixed(0) + 'k' : v)) }
+              }
+            }
+          }
+        });
+
+        // G4: Ranking Banco Origen o Líder
+        destroyChart('ranking');
+        const isBanco = state.g4Mode === 'banco';
+        document.getElementById('g4-title').textContent = isBanco
+          ? 'Distribución por Banco / Billetera Origen'
+          : 'Comparativa por Líder';
+        document.getElementById('g4-sub').textContent = isBanco
+          ? 'Top entidades emisoras según OCR (importe acumulado)'
+          : 'Importe total por líder (comprobantes filtrados)';
+        const src = (isBanco ? g.porBancoOrigen : g.porLider).slice(0, 8);
+        state.charts.ranking = new Chart(document.getElementById('chart-ranking'), {
+          type: 'bar',
+          data: {
+            labels: src.map(r => `${r.nombre} (${r.cantidad})`),
+            datasets: [{
+              label: 'Importe ($)',
+              data: src.map(r => r.monto),
+              backgroundColor: isBanco ? '#0284c7' : '#5A8259',
+              borderRadius: 5
+            }]
+          },
+          options: {
+            indexAxis: 'y',
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: {
+              legend: { display: false },
+              tooltip: { callbacks: { label: (ctx) => fmtMoney.format(ctx.raw) } }
+            },
+            scales: {
+              x: {
+                beginAtZero: true,
+                ticks: { callback: (v) => '$' + (v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : (v >= 1e3 ? (v / 1e3).toFixed(0) + 'k' : v)) }
+              }
+            }
+          }
+        });
+      }
+
+      // Filtrado y render de tabla de gestión
+      function getFilteredItems() {
+        const all = (state.data && state.data.items) || [];
+        const q = state.search.trim().toLowerCase();
+        return all.filter(it => {
+          if (state.quickFilter === 'empresa' && !it.esEmpresa) return false;
+          if (state.quickFilter === 'falta_ver' && !(it.esEmpresa && !it.enVer)) return false;
+          if (state.quickFilter === 'falta_cc' && !(it.esEmpresa && it.estadoCtaCte === 'falta')) return false;
+          if (state.quickFilter === 'sin_archivo' && !(it.tieneManual && !it.tieneCarpeta)) return false;
+          if (state.quickFilter === 'sin_reg_o_cargar' && !(it.tieneCarpeta && (!it.tieneManual || (it.esEmpresa && !it.enSubidos)))) return false;
+          if (!q) return true;
+          const hay = [it.campana, it.fecha, fmtFecha(it.fecha), it.lider, it.cliente, it.destino, String(it.importe), it.archivo, it.bancoOrigen].join(' ').toLowerCase();
+          return hay.includes(q);
+        });
+      }
+
+      function renderTable() {
+        const all = (state.data && state.data.items) || [];
+        document.getElementById('qp-todos').textContent = all.length;
+        document.getElementById('qp-empresa').textContent = all.filter(i => i.esEmpresa).length;
+        document.getElementById('qp-ver').textContent = all.filter(i => i.esEmpresa && !i.enVer).length;
+        document.getElementById('qp-cc').textContent = all.filter(i => i.esEmpresa && i.estadoCtaCte === 'falta').length;
+        document.getElementById('qp-sinarch').textContent = all.filter(i => i.tieneManual && !i.tieneCarpeta).length;
+        document.getElementById('qp-sinreg').textContent = all.filter(i => i.tieneCarpeta && (!i.tieneManual || (i.esEmpresa && !i.enSubidos))).length;
+
+        const rows = getFilteredItems();
+        rows.sort((a, b) => {
+          const f = state.sortField;
+          let va = a[f], vb = b[f];
+          if (f === 'importe') return state.sortDir === 'asc' ? (va - vb) : (vb - va);
+          if (typeof va === 'boolean') return state.sortDir === 'asc' ? (Number(va) - Number(vb)) : (Number(vb) - Number(va));
+          va = String(va || '').toLowerCase();
+          vb = String(vb || '').toLowerCase();
+          if (va < vb) return state.sortDir === 'asc' ? -1 : 1;
+          if (va > vb) return state.sortDir === 'asc' ? 1 : -1;
+          return 0;
+        });
+
+        const statusEl = document.getElementById('dash-status');
+        const wrapEl = document.getElementById('tbl-wrap');
+        const tbody = document.getElementById('tbl-tbody');
+
+        if (!rows.length) {
+          wrapEl.hidden = true;
+          statusEl.hidden = false;
+          statusEl.textContent = 'No hay comprobantes que coincidan con el filtro.';
+          return;
+        }
+
+        const badgeBool = (ok, yes = '✓', no = '✗') =>
+          ok ? `<span class="flag flag--ok">${yes}</span>` : `<span class="flag flag--miss">${no}</span>`;
+
+        const badgeCc = (it) => {
+          if (!it.esEmpresa) return '<span class="flag flag--muted">N/A</span>';
+          if (it.estadoCtaCte === 'coincide') return '<span class="flag flag--ok">Coincide</span>';
+          if (it.estadoCtaCte === 'solo_monto') return `<span class="flag flag--warn" title="Fecha Cta. Cte.: ${esc(fmtFecha(it.fechaCtaCte))}">Solo monto</span>`;
+          return '<span class="flag flag--miss">Falta</span>';
+        };
+
+        tbody.innerHTML = rows.map(it => {
+          const trClass = !it.tieneCarpeta ? 'row-miss' : (it.esEmpresa && (!it.enVer || it.estadoCtaCte === 'falta') ? 'row-warn' : '');
+          const destCls = it.esEmpresa ? 'dest-select--emp' : 'dest-select--otro';
+          const destVal = it.esEmpresa ? 'Empresa' : 'Paola';
+          const acciones = [];
+          if (!it.tieneManual) {
+            acciones.push(`<button type="button" class="btn btn--primary btn--sm" data-act="reg" data-uid="${esc(it.uid)}">+ Registrar</button>`);
+          }
+          if (it.urlPortal) {
+            acciones.push(`<a href="${esc(it.urlPortal)}" target="_blank" rel="noopener" class="btn btn--ghost btn--sm" style="text-decoration:none;">Ticket ↗</a>`);
+          }
+          const todoOk = it.tieneCarpeta && it.tieneManual && (!it.esEmpresa || (it.enSubidos && it.enVer && it.estadoCtaCte !== 'falta'));
+          const fallbackEstado = todoOk
+            ? '<span class="flag flag--ok">✓ OK</span>'
+            : '<span class="flag flag--warn">Pendiente</span>';
+          return `
+            <tr class="${trClass}">
+              <td><strong>${esc(it.campana)}</strong></td>
+              <td>${esc(fmtFecha(it.fecha))}</td>
+              <td>${esc(it.lider)}</td>
+              <td title="${esc(it.archivo)}">${esc(it.cliente)}</td>
+              <td>
+                <select class="dest-select ${destCls}" data-act="dest" data-uid="${esc(it.uid)}">
+                  <option value="Empresa" ${destVal === 'Empresa' ? 'selected' : ''}>Empresa</option>
+                  <option value="Paola" ${destVal !== 'Empresa' ? 'selected' : ''}>Paola</option>
+                </select>
+              </td>
+              <td class="num"><strong>${esc(fmtMoney2.format(it.importe))}</strong></td>
+              <td class="ctr">${badgeBool(it.tieneCarpeta)}</td>
+              <td class="ctr">${badgeBool(it.tieneManual)}</td>
+              <td class="ctr">${it.esEmpresa ? badgeBool(it.enSubidos) : '<span class="flag flag--muted">N/A</span>'}</td>
+              <td class="ctr">${it.esEmpresa ? badgeBool(it.enVer) : '<span class="flag flag--muted">N/A</span>'}</td>
+              <td class="ctr">${badgeCc(it)}</td>
+              <td>${acciones.join(' ') || fallbackEstado}</td>
+            </tr>
+          `;
+        }).join('');
+
+        statusEl.hidden = true;
+        wrapEl.hidden = false;
+
+        // Bind acciones inline
+        tbody.querySelectorAll('select[data-act="dest"]').forEach(sel => {
+          sel.addEventListener('change', async () => {
+            const item = all.find(x => x.uid === sel.dataset.uid);
+            if (!item) return;
+            await cambiarDestino(item, sel.value);
+          });
+        });
+        tbody.querySelectorAll('button[data-act="reg"]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const item = all.find(x => x.uid === btn.dataset.uid);
+            if (item) abrirModalRegistro(item);
+          });
+        });
+      }
+
+      function renderCtaCteSinComp(list) {
+        const box = document.getElementById('cc-sin-comp-box');
+        if (!list || !list.length) {
+          box.hidden = true;
+          return;
+        }
+        const total = list.reduce((a, r) => a + (Number(r.monto) || 0), 0);
+        document.getElementById('cc-sin-comp-summary').textContent =
+          `⚠️ ${list.length} pago${list.length === 1 ? '' : 's'} imputado${list.length === 1 ? '' : 's'} en Cuenta Corriente sin comprobante nuestro (${fmtMoney2.format(total)})`;
+        document.getElementById('cc-sin-comp-list').innerHTML = list.map(r =>
+          `<div>• <strong>${esc(r.campana)}</strong> · ${esc(fmtFecha(r.fecha))} · ${esc(r.para)} · <strong>${esc(fmtMoney2.format(r.monto))}</strong> <span style="opacity:0.75">(${esc(r.archivo_origen)})</span></div>`
+        ).join('');
+        box.hidden = false;
+      }
+
+      // Acciones de gestión (cambiar destino / registrar)
+      async function cambiarDestino(item, nuevoDestino) {
+        try {
+          const ops = [];
+          if (item.id_compr_manual) {
+            ops.push(fetch(`${apiBase}/api/registros-manuales`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                id: item.id_compr_manual,
+                campana: item.campana,
+                fecha: item.fecha || new Date().toISOString().split('T')[0],
+                nombre: item.cliente,
+                importe: item.importe,
+                destino: nuevoDestino,
+                lider: item.lider,
+                estado: 'activo'
+              })
+            }));
+          }
+          if (item.archivo) {
+            ops.push(fetch(`${apiBase}/api/actualizar-destinatario`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                archivo: item.archivo.split('/').pop(),
+                destinatario: nuevoDestino === 'Empresa' ? 'Empresa' : 'Paola Estévez'
+              })
+            }));
+          }
+          await Promise.all(ops);
+          showToast(`Destino actualizado a ${nuevoDestino}`);
+          await loadDashboard(false);
+        } catch (err) {
+          showToast(`Error cambiando destino: ${err.message}`);
+        }
+      }
+
+      function abrirModalRegistro(item) {
+        document.getElementById('mr-campana').value = item.campana || '';
+        document.getElementById('mr-fecha').value = item.fecha || new Date().toISOString().split('T')[0];
+        document.getElementById('mr-nombre').value = item.cliente || '';
+        document.getElementById('mr-importe').value = item.importe || 0;
+        document.getElementById('mr-destino').value = item.esEmpresa ? 'Empresa' : 'Paola';
+        document.getElementById('mr-lider').value = item.lider || 'ESTEVEZ PAOLA';
+        document.getElementById('mr-obs').value = '';
+        document.getElementById('modal-reg').hidden = false;
+      }
+
+      document.getElementById('mr-cancel').addEventListener('click', () => {
+        document.getElementById('modal-reg').hidden = true;
+      });
+      document.getElementById('form-reg-rapido').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = document.getElementById('mr-save');
+        btn.disabled = true;
+        try {
+          const res = await fetch(`${apiBase}/api/registros-manuales`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              campana: document.getElementById('mr-campana').value.trim(),
+              fecha: document.getElementById('mr-fecha').value,
+              nombre: document.getElementById('mr-nombre').value.trim(),
+              importe: parseFloat(document.getElementById('mr-importe').value) || 0,
+              destino: document.getElementById('mr-destino').value,
+              lider: document.getElementById('mr-lider').value.trim(),
+              observaciones: document.getElementById('mr-obs').value.trim(),
+              estado: 'activo'
+            })
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) throw new Error(data.error || 'Error guardando');
+          document.getElementById('modal-reg').hidden = true;
+          showToast('Comprobante registrado correctamente');
+          await loadDashboard(false);
+        } catch (err) {
+          showToast(`Error al registrar: ${err.message}`);
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      // Exportar Excel (.xlsx) reutilizando POST /api/exportar-xlsx
+      document.getElementById('btn-export-xlsx').addEventListener('click', async () => {
+        const rows = getFilteredItems();
+        if (!rows.length) {
+          showToast('No hay filas para exportar');
+          return;
+        }
+        try {
+          const payload = {
+            nombreArchivo: `Dashboard_Comprobantes_${new Date().toISOString().slice(0, 10)}.xlsx`,
+            hoja: 'Comprobantes',
+            headers: ['Campaña', 'Fecha', 'Líder', 'Cliente', 'Destino', 'Importe', 'Carpeta', 'Registrado', 'Subido', 'Acreditados', 'Cta Cte', 'Archivo'],
+            rows: rows.map(r => [
+              r.campana, r.fecha, r.lider, r.cliente, r.destino, r.importe,
+              r.tieneCarpeta ? 'SI' : 'NO',
+              r.tieneManual ? 'SI' : 'NO',
+              r.esEmpresa ? (r.enSubidos ? 'SI' : 'NO') : 'N/A',
+              r.esEmpresa ? (r.enVer ? 'SI' : 'NO') : 'N/A',
+              r.esEmpresa ? r.estadoCtaCte : 'N/A',
+              r.archivo
+            ])
+          };
+          const res = await fetch(`${apiBase}/api/exportar-xlsx`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = payload.nombreArchivo;
+          a.click();
+          URL.revokeObjectURL(url);
+        } catch (err) {
+          showToast(`Error exportando Excel: ${err.message}`);
+        }
+      });
+
+      // Carga principal
+      let filtrosInit = false;
+      let firstBoot = true;
+      async function loadDashboard(rebuildFilters = false) {
+        const params = new URLSearchParams();
+        if (state.selCampanas.size > 0) params.set('campanas', Array.from(state.selCampanas).join(','));
+        if (state.selLideres.size > 0) params.set('lideres', Array.from(state.selLideres).join(','));
+
+        const statusEl = document.getElementById('dash-status');
+        if (!state.data) {
+          statusEl.hidden = false;
+          statusEl.textContent = 'Cargando panel de control...';
+        }
+        try {
+          const res = await fetch(`${apiBase}/api/comprobantes/dashboard?${params.toString()}`);
+          const data = await res.json();
+          if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
+          if (firstBoot && state.selCampanas.size === 0 && data.ultimaCampanaConDatos) {
+            firstBoot = false;
+            state.selCampanas.add(data.ultimaCampanaConDatos);
+            return loadDashboard(true);
+          }
+          firstBoot = false;
+          state.data = data;
+
+          if (!filtrosInit || rebuildFilters) {
+            filtrosInit = true;
+            state.campanasDisponibles = data.filtrosDisponibles.campanas || [];
+            state.lideresDisponibles = data.filtrosDisponibles.lideres || [];
+            buildMultiSelect(
+              document.getElementById('ms-campana-menu'),
+              document.getElementById('ms-campana-lbl'),
+              state.campanasDisponibles,
+              state.selCampanas,
+              'Todas las campañas',
+              'campañas',
+              () => loadDashboard(false)
+            );
+            buildMultiSelect(
+              document.getElementById('ms-lider-menu'),
+              document.getElementById('ms-lider-lbl'),
+              state.lideresDisponibles,
+              state.selLideres,
+              'Todos los líderes',
+              'líderes',
+              () => loadDashboard(false)
+            );
+          }
+
+          renderKPIs(data.kpis);
+          renderCharts(data.graficos);
+          renderTable();
+          renderCtaCteSinComp(data.ctaCteSinComprobante);
+        } catch (err) {
+          statusEl.hidden = false;
+          document.getElementById('tbl-wrap').hidden = true;
+          statusEl.textContent = `Error al cargar el panel: ${err.message}`;
+        }
+      }
+
+      // Eventos UI
+      document.getElementById('btn-refresh').addEventListener('click', () => loadDashboard(true));
+      document.getElementById('btn-clear-filters').addEventListener('click', () => {
+        state.selCampanas.clear();
+        state.selLideres.clear();
+        state.quickFilter = 'todos';
+        state.search = '';
+        document.getElementById('tbl-q').value = '';
+        document.querySelectorAll('#quick-pills .qpill').forEach(p => p.classList.toggle('is-active', p.dataset.q === 'todos'));
+        loadDashboard(true);
+      });
+
+      function applyQuickFilterAndScroll(qKey) {
+        state.quickFilter = qKey;
+        document.querySelectorAll('#quick-pills .qpill').forEach(p => p.classList.toggle('is-active', p.dataset.q === qKey));
+        renderTable();
+        const target = document.getElementById('tbl-wrap').hidden
+          ? document.getElementById('dash-status')
+          : document.getElementById('tbl-wrap');
+        target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+
+      document.getElementById('card-ctrl-drive').addEventListener('click', () => applyQuickFilterAndScroll('sin_reg_o_cargar'));
+      document.getElementById('card-ctrl-reg').addEventListener('click', () => applyQuickFilterAndScroll('sin_archivo'));
+      document.getElementById('card-ctrl-ver').addEventListener('click', () => applyQuickFilterAndScroll('falta_ver'));
+      document.getElementById('card-ctrl-cc').addEventListener('click', () => applyQuickFilterAndScroll('falta_cc'));
+
+      document.querySelectorAll('#quick-pills .qpill').forEach(p => {
+        p.addEventListener('click', () => {
+          state.quickFilter = p.dataset.q;
+          document.querySelectorAll('#quick-pills .qpill').forEach(x => x.classList.toggle('is-active', x === p));
+          renderTable();
+        });
+      });
+
+      document.getElementById('tbl-q').addEventListener('input', (e) => {
+        state.search = e.target.value;
+        renderTable();
+      });
+
+      document.querySelectorAll('table.dash-table thead th[data-sort]').forEach(th => {
+        th.addEventListener('click', () => {
+          const f = th.dataset.sort;
+          if (state.sortField === f) state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+          else { state.sortField = f; state.sortDir = 'desc'; }
+          renderTable();
+        });
+      });
+
+      document.querySelectorAll('#toggle-g1 button').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.g1Mode = btn.dataset.mode;
+          document.querySelectorAll('#toggle-g1 button').forEach(b => b.classList.toggle('is-active', b === btn));
+          if (state.data) renderCharts(state.data.graficos);
+        });
+      });
+      document.querySelectorAll('#toggle-g4 button').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.g4Mode = btn.dataset.mode;
+          document.querySelectorAll('#toggle-g4 button').forEach(b => b.classList.toggle('is-active', b === btn));
+          if (state.data) renderCharts(state.data.graficos);
+        });
+      });
+
+      loadDashboard(true);
+    })();
+  </script>
+</body>
+</html>

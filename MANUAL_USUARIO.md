@@ -197,3 +197,101 @@ Información intercambiada con la API central de Perla Negra (Google Apps Script
 * **Ficha Completa en Cargar**: Al hacer clic sobre el nombre de un comprobante se abre un pop-up con todos sus datos (OCR, Drive, Portal, duplicados) y un desplegable para cambiar su **Destino (Para)**.
 * **Ficha Completa Editable en Registrar**: Al hacer clic sobre el nombre del cliente en *Comprobantes Registrados* se abre un pop-up donde se pueden modificar todos los campos del registro (`Campaña`, `Fecha`, `Líder`, `Nombre`, `Destino`, `Importe`, `Estado`, `Observaciones`).
 * **Carpetas de Campaña sin `C`**: Se soporta la nomenclatura `nnAA TOTAL` (ej. `1226 TOTAL`) además de las carpetas históricas `CnnAA TOTAL`.
+* **Cuenta Corriente**: Nuevo submódulo `Comprobantes › Cuenta Corriente` para cruzar los pagos imputados en el Excel de Perla Negra contra los comprobantes cargados en el sistema.
+
+---
+
+## 11. Ciclo de Vida Completo de un Comprobante y Verificaciones
+
+Esta sección resume el recorrido completo de un comprobante desde que se guarda en Google Drive hasta su conciliación final contra el Excel de Cuenta Corriente de Perla Negra, indicando qué valida el sistema en cada paso y qué conviene mejorar.
+
+### 11.1 Etapa 1 · Guardado del archivo en Google Drive
+1. **Ubicación**: Carpeta de la campaña dentro de `02 PAGOS\` en Google Drive (formato actual `nnAA TOTAL`, ej. `1226 TOTAL`; también se reconocen históricas `CnnAA TOTAL`, `nnAA` o `CnnAA`).
+   * Si se guarda dentro de una subcarpeta con nombre de líder, el sistema deduce automáticamente el líder desde esa subcarpeta; si está en la raíz de la campaña, asigna `ESTEVEZ PAOLA`.
+2. **Formato obligatorio del nombre**:
+   ```text
+   nnAA xxxx nombre.ext
+   ```
+   * **`nnAA`**: 4 dígitos de campaña + año (ej. `1226`; tolera `C` histórica adelante como `C1126`).
+   * **`xxxx`**: importe numérico del pago (sin signo `$` ni centavos; admite separador de miles con punto, ej. `45000` o `45.000`).
+   * **`nombre`**: nombre del cliente / revendedor (ej. `MARIA LOPEZ`).
+   * **`.ext`**: imagen (`.jpg`, `.jpeg`, `.png`) o documento (`.pdf`).
+   * **Ejemplo válido**: `1226 45000 MARIA LOPEZ.jpg`.
+3. **Regla clave**: El archivo debe quedar guardado en Drive **antes** de registrarlo manualmente para que la auditoría pueda vincularlo automáticamente.
+
+### 11.2 Etapa 2 · Registro Manual (`Comprobantes › Registrar`)
+1. El operador carga el pago en **`+ Registrar Comprobante`**: Campaña (`nnAA`), Fecha, Cliente (autocompletado desde `clientes`), Importe, Destino (`Empresa` o `Paola`), Líder, Estado (`Activo`) y Observaciones.
+2. Al guardar:
+   * Se registra la fecha y hora del alta en `comprobantes_manuales`.
+   * Si el cliente no existía en el catálogo `clientes`, se crea automáticamente.
+   * El sistema busca inmediatamente un archivo coincidente en `comprobantes_carpeta` (misma campaña, importe con tolerancia < `$1`, destino equivalente y nombre exacto o contenido).
+3. **Verificaciones visibles en la tabla**:
+   * **Respaldo en Drive**: `✓ En carpeta` (vinculado) o **`⚠️ Sin Archivo`** (fila rojiza si todavía no está el archivo o no coinciden campaña/importe/destino/nombre).
+   * **Cruce con Pedidos / Borradores**:
+     * Sin alerta: el cliente tiene pedido activo en la campaña.
+     * **`Borrador`** *(naranja)*: no figura en pedidos pero tiene un borrador activo.
+     * **`⚠️ Sin Pedido`** *(rojo)*: no tiene pedido ni borrador activo.
+   * **Borrado lógico**: Eliminar (`🗑️`) nunca borra el dato; pasa a `Inactivo`, deja de sumar y se puede reactivar con `↺`.
+   * **Bloqueo anti-duplicados**: El sistema impide registrar dos veces el mismo archivo (avisa con error de duplicado) y, al escanear Drive, detecta archivos renombrados por su huella digital (SHA-256) y marca automáticamente como fuera de Drive los archivos que ya fueron eliminados de la carpeta (sin borrar historial).
+
+### 11.3 Etapa 3 · Carga desde Carpeta y Lectura OCR (`Comprobantes › Cargar`)
+1. Se selecciona la campaña y se ejecuta **Escanear Carpeta de Campaña**.
+2. El sistema lee todos los archivos de la carpeta en Drive, extrae los datos del nombre (`nnAA`, importe, cliente) y ejecuta lectura automática del contenido (**`pdf-parse`** para PDFs y **OCR WinRT** offline para imágenes) obteniendo: **fecha real del ticket**, **hora**, **importe impreso**, **banco/billetera origen (`DESDE:`)**, **cuenta destino (`PARA:`)**, **emisor real** y **código de referencia**.
+3. En paralelo, sincroniza la carpeta en PostgreSQL (`comprobantes_carpeta` + `comprobantes_ocr`) y **vincula retroactivamente** los registros manuales que habían quedado sin archivo.
+4. **Verificaciones automáticas en la grilla**:
+   * **Triple cotejo de importes (`⚠️ Importe`)**: compara importe del nombre de archivo vs. importe de la fila vs. importe leído por OCR/PDF. Si difieren o no se pudo leer, marca en rojo.
+   * **Control de Destino (`PARA:`)**: unifica Perla Negra / CUIT `30-70865775-8` / CBU Santander como **`Empresa`**, y detecta `Paola Estévez` u otros terceros como **`⚠️ No Empresa`** (alerta roja para evitar subir pagos ajenos).
+   * **Control de Duplicados**: detecta códigos de referencia repetidos dentro de la campaña o ya subidos anteriormente.
+   * **Columna Pedido** *(cuadrado)*:
+     * **Verde**: cliente exacto en pedidos de la campaña (o en el Excel `*Gerencia_Original*.xlsx`).
+     * **Azul**: coincidencia por parecido (≥ 2 palabras del nombre coinciden con un pedido).
+     * **Naranja**: solo tiene borrador activo.
+     * **Rojo**: sin pedido ni borrador.
+   * **Columna Registrado** *(punto)*: **Verde** si ya está vinculado a un comprobante manual activo; **Rojo** si falta registrarlo (clic para abrir el formulario precargado).
+
+### 11.4 Etapa 4 · Subida al Portal de Perla Negra y Verificación (`Cargar` → `Ver`)
+1. Desde **Cargar**, se seleccionan hasta **10 comprobantes** por lote y se envían al portal de Perla Negra (Apps Script).
+   * Al enviarse, quedan guardados como **`E` (Enviado)** y no pueden volver a seleccionarse.
+2. En **Comprobantes › Ver**, al consultar por **DNI del cliente**, el sistema trae lo que ya auditó Perla Negra y lo guarda localmente (`comprobantes_portal`).
+   * Cuando un comprobante aparece en esa consulta con **importe auditado mayor a 0**, al volver a escanear en *Cargar* pasa automáticamente de `E` (Enviado) a **`V` (Verificado)**.
+
+### 11.5 Etapa 5 · Verificación de Cuenta Corriente con Excel (`Comprobantes › Cuenta Corriente`)
+1. Perla Negra envía un Excel de progreso / cuenta corriente de la campaña (ej. `20261215 1226 Estevez Progreso 1.xls`) con los pagos imputados (`Fecha`, `Forma / Para`, `Monto`).
+   * **Pauta general de destino (`Empresa` ↔ `Santander/Trans`)**: Actualmente la cuenta recaudadora oficial de la Empresa es **PERLA NEGRA SRL** · **Banco Santander** · **CBU `0720164220000001125540`** · **CUIT/CUIL `30-70865775-8` (`30708657758`)**. Por ese motivo, en el Excel de Cuentas Corrientes los pagos transferidos a esa cuenta figuran en la columna `Forma (Para)` como **`Santander/Trans`** (*Transferencia a Santander*).
+2. Esos pagos se cargan en la tabla `comprobantes_cta_cte_perlanegra` y se consultan en **`Comprobantes › Cuenta Corriente`**.
+3. El sistema cruza automáticamente cada pago del Excel contra **todos nuestros comprobantes** (carpeta + OCR + manuales activos, incluso los manuales sin archivo), clasificando cada fila en uno de 3 estados:
+   * **`Coincide`** *(verde)*: misma campaña, **misma fecha** y **mismo monto exacto** (muestra el cliente asociado).
+   * **`Solo monto`** *(amarillo)*: misma campaña y **mismo monto**, pero con **fecha distinta** (muestra la fecha real de nuestro comprobante entre paréntesis para revisar rápido si fue demora bancaria o fecha de carga).
+   * **`Sin comprobante`** *(rojo)*: pago imputado por Perla Negra que no coincide con ningún comprobante registrado para esa campaña y monto.
+4. La pantalla muestra los totales acumulados (cantidad de pagos, total `$`, coinciden, solo monto, sin comprobante), filtros por **Campaña**, **Estado de cruce** y buscador libre, y ordenamiento por columna.
+
+### 11.6 Resumen de Verificaciones por Etapa
+
+| Etapa | Pantalla | Qué verifica | Señal en pantalla |
+| :--- | :--- | :--- | :--- |
+| **1. Archivo** | Google Drive | Nomenclatura `nnAA xxxx nombre.ext` y carpeta de campaña | Carpeta detectada en desplegable |
+| **2. Registro** | `Comprobantes › Registrar` | Existencia en Drive + pedido/borrador + borrado lógico | `✓ En carpeta` / `⚠️ Sin Archivo`, `Borrador` / `⚠️ Sin Pedido` |
+| **3. Escaneo** | `Comprobantes › Cargar` | Triple cotejo de importes, destino `Empresa`, duplicados por referencia, pedido y registro manual | `⚠️ Importe`, `⚠️ No Empresa`, duplicado, cuadrado Pedido (V/A/N/R), punto Registrado (V/R) |
+| **4. Portal** | `Cargar` y `Ver` | Envío sin duplicar (lotes de 10) + importe auditado por la Empresa | Estado `P` → `E` → `V` (o `F`) |
+| **5. Cta. Cte.** | `Comprobantes › Cuenta Corriente` | Pagos del Excel de Perla Negra contra nuestros comprobantes por campaña + fecha + monto | `Coincide` (verde), `Solo monto` (amarillo), `Sin comprobante` (rojo) |
+
+### 11.7 Qué falta y qué conviene mejorar (Vista Operativa)
+* **Subir el Excel de Cuenta Corriente desde la pantalla**: hoy la importación del `.xls` de Progreso se realiza por fuera (script) y no hay botón de "Importar Excel" ni exportación `.xlsx` en `Cuenta Corriente`.
+* **Ver el cruce inverso en Cuenta Corriente**: hoy se ven los pagos que imputó Perla Negra y si tienen comprobante nuestro, pero todavía **no se listan los comprobantes nuestros destinados a `Empresa` que NO aparecen acreditados** en la Cuenta Corriente.
+* **Cruce 1 a 1 en pagos repetidos**: si hubo dos pagos del mismo monto el mismo día, conviene que cada pago del Excel consuma un comprobante distinto (sin repetir el mismo cliente en dos filas).
+* **Unificar el cruce de Pedidos en Registrar**: *Cargar* ya detecta nombres parecidos (azul) y usa el Excel `*Gerencia_Original*.xlsx` como respaldo; *Registrar* hoy solo busca coincidencia exacta en `pedidos.pedidos`.
+* **Tabla de control de cuentas destino oficiales**: hoy la cuenta oficial de Perla Negra (`Santander · CBU 0720164220000001125540 · CUIT 30-70865775-8`) está fija en el código; conviene pasarla a una **tabla de control en BD** (con titular, banco, CBU/CVU, CUIT, alias/etiqueta del Excel como `Santander/Trans` y vigencia) para administrar cambios o múltiples cuentas sin tocar código.
+* **Confirmación manual de conciliación**: poder marcar un caso `Solo monto` como "Conciliado" o asociarlo manualmente a un comprobante puntual.
+
+
+---
+
+## Módulo Pedidos · Borradores
+
+1. **Inicio**: Elegí **Nuevo Borrador** para simular un pedido o **Mis Borradores** para ver y editar los guardados.
+2. **Simulador**:
+   - Ingresá el **Cliente** (con autocompletado desde la base) y la **Campaña**.
+   - Agregá productos buscando por **Código o Descripción** (trae el PVP automáticamente) y elegí entre 1 y 3 unidades.
+   - El sistema calcula automáticamente los descuentos (1, 3 o 4 unidades al 50% al llegar a 10, 15 o 20+ unidades, y 25% o 30% al resto), el **Total PVP**, la **Seña (50%)** y la **Ganancia Estimada**.
+   - Podés **Guardar Borrador**, **Descargar Imagen** o **Enviar por WhatsApp**.
+3. **Mis Borradores**: Alterná entre vista de **Tarjetas**, **Tabla** o **Resumen**, abrí cualquier borrador para editarlo o archivalo sin borrarlo definitivamente.
