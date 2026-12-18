@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Cuenta Corriente · Comprobantes | PNCA2027</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,500;0,600;0,700;1,600&family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="../styles/base.css?v=20261215a" />
+  <style>
+    .page-wrap {
+      max-width: 1400px;
+      width: 100%;
+      margin: 1rem auto;
+      padding: 0 1.25rem;
+    }
+    .cc-card {
+      background: var(--blanco);
+      border: 1px solid var(--gris-suave);
+      border-radius: var(--radius-card);
+      box-shadow: var(--shadow-card);
+      padding: 1.15rem 1.25rem;
+    }
+    .cc-filters {
+      display: flex;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      margin-bottom: 0.85rem;
+    }
+    .cc-field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      min-width: 150px;
+    }
+    .cc-field--grow { flex: 1; min-width: 240px; }
+    .cc-field label {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--gris-medio);
+    }
+    .cc-input, .cc-select {
+      padding: 0.48rem 0.75rem;
+      border: 1px solid #cbd5e1;
+      border-radius: 0.6rem;
+      font-family: var(--font-body);
+      font-size: 0.88rem;
+      background: var(--blanco);
+      color: var(--oscuro);
+    }
+    .cc-input:focus, .cc-select:focus {
+      outline: none;
+      border-color: var(--azul-kaizuna);
+      box-shadow: 0 0 0 3px rgba(20, 88, 144, 0.12);
+    }
+    .cc-summary {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.55rem;
+      align-items: center;
+      margin-bottom: 0.85rem;
+      font-size: 0.84rem;
+    }
+    .cc-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.3rem 0.7rem;
+      border-radius: 999px;
+      background: #f1f5f9;
+      color: #334155;
+      font-weight: 600;
+    }
+    .cc-pill--total {
+      background: var(--azul-kaizuna-light);
+      color: var(--azul-kaizuna);
+    }
+    .cc-pill--ok {
+      background: #dcfce7;
+      color: #166534;
+    }
+    .cc-pill--warn {
+      background: #fef3c7;
+      color: #92400e;
+    }
+    .cc-pill--miss {
+      background: #fee2e2;
+      color: #991b1b;
+    }
+    .table-wrap {
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      max-height: calc(100vh - 300px);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+    }
+    thead th {
+      background: #f8fafc;
+      color: #334155;
+      font-weight: 700;
+      padding: 0.62rem 0.75rem;
+      border-bottom: 1px solid #e2e8f0;
+      text-align: left;
+      white-space: nowrap;
+      cursor: pointer;
+      user-select: none;
+    }
+    thead th:hover {
+      background: #eff6ff;
+      color: var(--azul-kaizuna);
+    }
+    thead th.num, tbody td.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    tbody td {
+      padding: 0.55rem 0.75rem;
+      border-bottom: 1px solid #f1f5f9;
+      white-space: nowrap;
+      color: var(--oscuro);
+    }
+    tbody tr:hover {
+      background: #f8fafc;
+    }
+    .cc-badge {
+      display: inline-block;
+      padding: 0.18rem 0.58rem;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+    }
+    .cc-badge--ok {
+      background: #dcfce7;
+      color: #166534;
+    }
+    .cc-badge--warn {
+      background: #fef3c7;
+      color: #92400e;
+    }
+    .cc-badge--miss {
+      background: #fee2e2;
+      color: #991b1b;
+    }
+    .cc-status {
+      text-align: center;
+      padding: 2rem 1rem;
+      color: var(--gris-medio);
+      font-size: 0.92rem;
+    }
+    .cc-muted {
+      color: var(--gris-medio);
+      font-size: 0.8rem;
+    }
+    .sort-ind {
+      font-size: 0.72rem;
+      margin-left: 0.2rem;
+      color: var(--azul-kaizuna);
+    }
+    .cc-btn-export {
+      border: 1px solid #CBD5E1;
+      background: #FFFFFF;
+      color: #0F172A;
+      border-radius: 0.5rem;
+      padding: 0.5rem 0.9rem;
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+      height: 38px;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      white-space: nowrap;
+    }
+    .cc-btn-export:hover {
+      background: #F1F5F9;
+      border-color: #94A3B8;
+    }
+  </style>
+</head>
+<body>
+  <div class="pnca-page-title-bar">
+    <h1 class="pnca-page-title">Cuenta Corriente</h1>
+  </div>
+
+  <div class="page-wrap">
+    <div class="cc-card">
+      <div class="cc-filters">
+        <div class="cc-field">
+          <label for="cc-campana">Campaña</label>
+          <select id="cc-campana" class="cc-select">
+            <option value="todas">Todas</option>
+          </select>
+        </div>
+        <div class="cc-field">
+          <label for="cc-cruce">Estado de cruce</label>
+          <select id="cc-cruce" class="cc-select">
+            <option value="todos">Todos</option>
+            <option value="coincide">Coincide (fecha y monto)</option>
+            <option value="solo_monto">Solo monto</option>
+            <option value="sin_comprobante">Sin comprobante</option>
+          </select>
+        </div>
+        <div class="cc-field cc-field--grow">
+          <label for="cc-q">Buscar</label>
+          <input id="cc-q" class="cc-input" type="search" placeholder="Fecha, forma, líder, cliente, monto o archivo..." autocomplete="off" />
+        </div>
+        <div class="cc-field">
+          <label>&nbsp;</label>
+          <button type="button" id="cc-btn-export" class="cc-btn-export" title="Exportar tabla filtrada a Excel (.xlsx)">⬇ Exportar Excel</button>
+        </div>
+      </div>
+
+      <div class="cc-summary" id="cc-summary" hidden>
+        <span class="cc-pill" id="cc-sum-filas">0 pagos</span>
+        <span class="cc-pill cc-pill--total" id="cc-sum-monto">$ 0,00</span>
+        <span class="cc-pill cc-pill--ok" id="cc-sum-ok">0 coinciden</span>
+        <span class="cc-pill cc-pill--warn" id="cc-sum-warn">0 solo monto</span>
+        <span class="cc-pill cc-pill--miss" id="cc-sum-miss">0 sin comprobante</span>
+      </div>
+
+      <div id="cc-status" class="cc-status">Cargando cuenta corriente...</div>
+
+      <div class="table-wrap" id="cc-table-wrap" hidden>
+        <table>
+          <thead>
+            <tr>
+              <th data-sort="campana">Campaña <span class="sort-ind"></span></th>
+              <th data-sort="fecha">Fecha <span class="sort-ind"></span></th>
+              <th data-sort="para">Forma (Para) <span class="sort-ind"></span></th>
+              <th class="num" data-sort="monto">Monto <span class="sort-ind"></span></th>
+              <th data-sort="estado_cruce">Cruce <span class="sort-ind"></span></th>
+              <th data-sort="lider">Líder <span class="sort-ind"></span></th>
+              <th data-sort="cliente">Cliente <span class="sort-ind"></span></th>
+              <th data-sort="archivo_origen">Archivo <span class="sort-ind"></span></th>
+            </tr>
+          </thead>
+          <tbody id="cc-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const apiBase = `${window.location.protocol}//${window.location.hostname}:8086`;
+
+      const selCampana = document.getElementById('cc-campana');
+      const selCruce = document.getElementById('cc-cruce');
+      const inputQ = document.getElementById('cc-q');
+      const summaryEl = document.getElementById('cc-summary');
+      const sumFilasEl = document.getElementById('cc-sum-filas');
+      const sumMontoEl = document.getElementById('cc-sum-monto');
+      const sumOkEl = document.getElementById('cc-sum-ok');
+      const sumWarnEl = document.getElementById('cc-sum-warn');
+      const sumMissEl = document.getElementById('cc-sum-miss');
+      const statusEl = document.getElementById('cc-status');
+      const tableWrap = document.getElementById('cc-table-wrap');
+      const tbody = document.getElementById('cc-tbody');
+
+      let allRows = [];
+      let lastFiltered = [];
+      let sortField = 'fecha';
+      let sortDir = 'desc';
+      let campanasCargadas = false;
+
+      const fmtMoney = new Intl.NumberFormat('es-AR', {
+        style: 'currency',
+        currency: 'ARS',
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      });
+
+      function fmtFecha(iso) {
+        if (!iso) return '';
+        const p = String(iso).split('-');
+        if (p.length !== 3) return iso;
+        return `${p[2]}-${p[1]}-${p[0].slice(-2)}`;
+      }
+
+      function esc(str) {
+        return String(str ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function badgeCruce(estado, fechaComp) {
+        if (estado === 'coincide') {
+          return '<span class="cc-badge cc-badge--ok">Coincide</span>';
+        }
+        if (estado === 'solo_monto') {
+          const extra = fechaComp ? ` (${fmtFecha(fechaComp)})` : '';
+          return `<span class="cc-badge cc-badge--warn">Solo monto${esc(extra)}</span>`;
+        }
+        return '<span class="cc-badge cc-badge--miss">Sin comprobante</span>';
+      }
+
+      function render() {
+        const cruceFiltro = selCruce.value;
+        const q = inputQ.value.trim().toLowerCase();
+
+        let filtered = allRows.filter(r => {
+          if (cruceFiltro !== 'todos' && r.estado_cruce !== cruceFiltro) return false;
+          if (!q) return true;
+          const hay = [
+            r.campana,
+            r.fecha,
+            fmtFecha(r.fecha),
+            r.para,
+            String(r.monto),
+            fmtMoney.format(r.monto),
+            r.cliente,
+            r.lider,
+            r.archivo_origen
+          ].join(' ').toLowerCase();
+          return hay.includes(q);
+        });
+
+        filtered.sort((a, b) => {
+          let va = a[sortField];
+          let vb = b[sortField];
+          if (sortField === 'monto') {
+            va = Number(va) || 0;
+            vb = Number(vb) || 0;
+            return sortDir === 'asc' ? va - vb : vb - va;
+          }
+          va = String(va || '').toLowerCase();
+          vb = String(vb || '').toLowerCase();
+          if (va < vb) return sortDir === 'asc' ? -1 : 1;
+          if (va > vb) return sortDir === 'asc' ? 1 : -1;
+          return 0;
+        });
+
+        lastFiltered = filtered;
+
+        const totalMonto = filtered.reduce((acc, r) => acc + (Number(r.monto) || 0), 0);
+        const okCount = filtered.filter(r => r.estado_cruce === 'coincide').length;
+        const warnCount = filtered.filter(r => r.estado_cruce === 'solo_monto').length;
+        const missCount = filtered.filter(r => r.estado_cruce === 'sin_comprobante').length;
+
+        sumFilasEl.textContent = `${filtered.length} pago${filtered.length === 1 ? '' : 's'}`;
+        sumMontoEl.textContent = fmtMoney.format(totalMonto);
+        sumOkEl.textContent = `${okCount} coinciden`;
+        sumWarnEl.textContent = `${warnCount} solo monto`;
+        sumMissEl.textContent = `${missCount} sin comprobante`;
+        summaryEl.hidden = false;
+
+        document.querySelectorAll('thead th[data-sort]').forEach(th => {
+          const ind = th.querySelector('.sort-ind');
+          if (!ind) return;
+          if (th.dataset.sort === sortField) {
+            ind.textContent = sortDir === 'asc' ? '▲' : '▼';
+          } else {
+            ind.textContent = '';
+          }
+        });
+
+        if (filtered.length === 0) {
+          tableWrap.hidden = true;
+          statusEl.hidden = false;
+          statusEl.textContent = 'No hay registros que coincidan con el filtro.';
+          return;
+        }
+
+        tbody.innerHTML = filtered.map(r => `
+          <tr>
+            <td>${esc(r.campana)}</td>
+            <td>${esc(fmtFecha(r.fecha))}</td>
+            <td>${esc(r.para)}</td>
+            <td class="num"><strong>${esc(fmtMoney.format(r.monto))}</strong></td>
+            <td>${badgeCruce(r.estado_cruce, r.fecha_comprobante)}</td>
+            <td>${r.lider ? esc(r.lider) : '<span class="cc-muted">—</span>'}</td>
+            <td>${r.cliente ? esc(r.cliente) : '<span class="cc-muted">—</span>'}</td>
+            <td class="cc-muted">${esc(r.archivo_origen)}</td>
+          </tr>
+        `).join('');
+
+        statusEl.hidden = true;
+        tableWrap.hidden = false;
+      }
+
+      async function loadData() {
+        statusEl.hidden = false;
+        statusEl.textContent = 'Cargando cuenta corriente...';
+        tableWrap.hidden = true;
+        try {
+          const camp = selCampana.value || 'todas';
+          const url = `${apiBase}/api/cta-cte-perlanegra?campana=${encodeURIComponent(camp)}`;
+          const res = await fetch(url);
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            throw new Error(data.error || `HTTP ${res.status}`);
+          }
+
+          if (!campanasCargadas && Array.isArray(data.campanas)) {
+            campanasCargadas = true;
+            const current = selCampana.value;
+            selCampana.innerHTML = '<option value="todas">Todas</option>' +
+              data.campanas.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+            if (current && data.campanas.includes(current)) {
+              selCampana.value = current;
+            }
+          }
+
+          allRows = Array.isArray(data.rows) ? data.rows : [];
+          render();
+        } catch (err) {
+          summaryEl.hidden = true;
+          tableWrap.hidden = true;
+          statusEl.hidden = false;
+          statusEl.textContent = `Error al cargar datos: ${err.message}`;
+        }
+      }
+
+      selCampana.addEventListener('change', loadData);
+      selCruce.addEventListener('change', render);
+      inputQ.addEventListener('input', render);
+
+      document.getElementById('cc-btn-export').addEventListener('click', async () => {
+        if (!lastFiltered.length) {
+          alert('No hay registros visibles para exportar.');
+          return;
+        }
+        try {
+          const camp = selCampana.value || 'todas';
+          const fechaIso = new Date().toISOString().slice(0, 10);
+          const filas = [
+            ['Campaña', 'Fecha', 'Forma (Para)', 'Monto', 'Cruce', 'Líder', 'Cliente', 'Archivo'],
+            ...lastFiltered.map(r => [
+              r.campana || '',
+              fmtFecha(r.fecha),
+              r.para || '',
+              Number(r.monto) || 0,
+              r.estado_cruce === 'coincide' ? 'Coincide' : (r.estado_cruce === 'solo_monto' ? 'Solo monto' : 'Sin comprobante'),
+              r.lider || '',
+              r.cliente || '',
+              r.archivo_origen || ''
+            ])
+          ];
+          const res = await fetch(`${apiBase}/api/exportar-xlsx`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              nombreArchivo: `cuenta_corriente_${camp}_${fechaIso}.xlsx`,
+              nombreHoja: 'Cuenta Corriente',
+              filas,
+              colWidths: [10, 12, 20, 15, 18, 22, 30, 36]
+            })
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `cuenta_corriente_${camp}_${fechaIso}.xlsx`;
+          a.click();
+          URL.revokeObjectURL(url);
+        } catch (err) {
+          alert(`Error exportando Excel: ${err.message}`);
+        }
+      });
+
+      document.querySelectorAll('thead th[data-sort]').forEach(th => {
+        th.addEventListener('click', () => {
+          const f = th.dataset.sort;
+          if (sortField === f) {
+            sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+          } else {
+            sortField = f;
+            sortDir = f === 'fecha' || f === 'monto' ? 'desc' : 'asc';
+          }
+          render();
+        });
+      });
+
+      loadData();
+    })();
+  </script>
+</body>
+</html>

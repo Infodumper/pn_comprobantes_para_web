@@ -18,7 +18,7 @@
     }
   </script>
   <link rel="stylesheet" href="../styles/base.css" />
-  <link rel="stylesheet" href="styles.css?v=20261201_02" />
+  <link rel="stylesheet" href="styles.css?v=20261217_02" />
 </head>
 <body>
   <!-- Header / Barra de Navegación -->
@@ -153,7 +153,8 @@
                 <select id="filtro-manual-destino" class="form-control form-control--sm">
                   <option value="todos">Todos los Destinos</option>
                   <option value="Empresa">🏢 Empresa</option>
-                  <option value="Paola">👤 Paola</option>
+                  <option value="Paola (c)">🏦 Paola (c)</option>
+                  <option value="Paola (e)">💵 Paola (e)</option>
                 </select>
               </div>
 
@@ -398,6 +399,7 @@
               <tr>
                 <th>Fecha y Hora</th>
                 <th>Campaña</th>
+                <th>Líder</th>
                 <th>Archivo</th>
                 <th>Tipo</th>
                 <th class="text-right">Monto</th>
@@ -610,10 +612,16 @@
                     </span>
                   </div>
                 </th>
-                <th class="text-center" style="width: 80px;">Imagen</th>
-                <th class="text-center" style="width: 80px;" title="Estado de pedido en la campaña">Pedido</th>
-                <th class="text-center" style="width: 90px;" title="Indica si fue cargado manualmente en la pestaña Registrados">Registrado</th>
-                <th class="text-center" style="width: 70px;">Estado</th>
+                <th class="th-sortable text-center" id="th-sort-lider" style="width: 110px;" title="Clic para ordenar por Líder">
+                  <div class="th-sort-wrapper">
+                    <span>Líder</span>
+                    <span class="sort-indicator" id="sort-ind-lider">⇅</span>
+                  </div>
+                </th>
+                <th class="text-center" style="width: 64px;">Imagen</th>
+                <th class="text-center" style="width: 64px;" title="Estado de pedido en la campaña">Pedido</th>
+                <th class="text-center" style="width: 82px;" title="Indica si fue cargado manualmente en la pestaña Registrados">Registrado</th>
+                <th class="text-center" style="width: 68px;">Estado</th>
               </tr>
             </thead>
             <tbody id="tabla-archivos-campana-body"></tbody>
@@ -761,14 +769,15 @@
             </div>
           </div>
 
-          <!-- 5. Destino (Desplegable: Empresa / Paola) -->
+          <!-- 5. Destino (Desplegable: Empresa / Paola (c) / Paola (e)) -->
           <div class="form-group">
             <label for="manual-destino" class="form-label">
               Destino <span class="required">*</span>
             </label>
             <select id="manual-destino" class="form-control form-select" required>
               <option value="Empresa">🏢 Empresa</option>
-              <option value="Paola">👤 Paola</option>
+              <option value="Paola (c)">🏦 Paola (c)</option>
+              <option value="Paola (e)">💵 Paola (e)</option>
             </select>
           </div>
 
@@ -890,7 +899,7 @@
     </div>
   </div>
 
-  <script type="module" src="app.js?v=20261209_02"></script>
+  <script type="module" src="app.js?v=20261217_02"></script>
   <script>
     (function () {
       function syncHashView() {

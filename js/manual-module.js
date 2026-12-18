@@ -105,6 +105,7 @@ export async function setupManualModule() {
 
   // Cargar datos iniciales desde el backend
   await cargarCatalogos();
+  window.recargarRegistrosManuales = cargarRegistros;
   await cargarRegistros();
 
   function normalizarTexto(txt) {
@@ -354,15 +355,31 @@ export async function setupManualModule() {
         manualState.registros.unshift(res.registro);
         actualizarFiltrosSelectores();
         renderTablaManual();
+        await cargarRegistros();
+        window.dispatchEvent(new CustomEvent("comprobantes:manual-actualizado"));
 
-        mostrarAlerta(`✓ Comprobante de ${nombre} por ${formatearMoneda(importe)} registrado con éxito.`, "success");
-
-        // Limpiar solo los campos específicos para permitir carga rápida consecutiva
+        // Limpiar campos y cerrar dropdown sin enfocar inputNombre
         inputNombre.value = "";
         inputImporte.value = "";
         if (inputObservaciones) inputObservaciones.value = "";
         cerrarDropdown();
-        inputNombre.focus();
+
+        if (typeof window.cerrarModalRegistrar === "function") {
+          window.cerrarModalRegistrar();
+        }
+
+        const modalExito = document.getElementById("modal-registro-exito");
+        const msgExito = document.getElementById("modal-registro-exito-msg");
+        const btnCerrarExito = document.getElementById("btn-cerrar-modal-exito");
+        if (modalExito && msgExito) {
+          msgExito.textContent = `Comprobante de ${nombre} por ${formatearMoneda(importe)} registrado con éxito.`;
+          modalExito.hidden = false;
+          const cerrarExito = () => { modalExito.hidden = true; };
+          if (btnCerrarExito) btnCerrarExito.onclick = cerrarExito;
+          modalExito.onclick = (ev) => { if (ev.target === modalExito) cerrarExito(); };
+        } else {
+          mostrarAlerta(`✓ Comprobante de ${nombre} por ${formatearMoneda(importe)} registrado con éxito.`, "success");
+        }
       } else {
         mostrarAlerta(`Error: ${res.error || "No se pudo guardar el registro"}`, "danger");
       }
@@ -651,8 +668,9 @@ async function cargarRegistros() {
 function renderDestinosSelect() {
   const sel = document.getElementById("manual-destino");
   if (!sel) return;
+  const iconFor = (n) => n === "Empresa" ? "🏢 " : (/\(e\)/i.test(n) ? "💵 " : "🏦 ");
   sel.innerHTML = manualState.destinos.map((d) => `
-    <option value="${escaparHtml(d.nombre)}">${d.nombre === "Empresa" ? "🏢 " : "👤 "}${escaparHtml(d.nombre)}</option>
+    <option value="${escaparHtml(d.nombre)}">${iconFor(d.nombre)}${escaparHtml(d.nombre)}</option>
   `).join("");
 }
 
@@ -821,7 +839,9 @@ function renderTablaManual() {
             : `<span class="subtexto-sin-archivo" title="Sin archivo coincidente en carpeta (Campaña, Nombre, Importe o Destino)">⚠️ Sin Archivo</span>`
           }
           ${r.tienePedido === false
-            ? `<span class="subtexto-sin-archivo" title="Sin pedido a su nombre en esta campaña">⚠️ Sin Pedido</span>`
+            ? (r.tieneBorrador
+                ? `<button type="button" class="pnca-badge-borrador" style="font-family:inherit; font-size:0.7rem; font-weight:700; line-height:1.2; background:#fff7ed; color:#c2410c; border:1px solid #fdba74; padding:0.1rem 0.45rem; border-radius:4px; cursor:pointer;" onclick="window.verBorradorCliente('${escaparAtributo(r.nombre)}')" title="Clic para ver el borrador de este cliente">Borrador</button>`
+                : `<span class="subtexto-sin-archivo" title="Sin pedido a su nombre en esta campaña">⚠️ Sin Pedido</span>`)
             : ``
           }
         </div>
@@ -841,16 +861,6 @@ function renderTablaManual() {
         </td>
         <td class="text-right" style="font-weight: 700; color: var(--azul-kaizuna); font-size: 0.98rem; white-space: nowrap;">
           ${formatearMoneda(r.importe)}
-        </td>
-        <td class="text-center">
-          ${esInactivo
-            ? `<button type="button" class="btn-restore-action" title="Reactivar comprobante" onclick="window.cambiarEstadoRegistroManual('${r.id}', 'activo', '${escaparHtml(r.nombre)}')">
-                ↺
-               </button>`
-            : `<button type="button" class="btn-del-action" title="Marcar como Inactivo (nunca se borra)" onclick="window.eliminarRegistroManual('${r.id}', '${escaparHtml(r.nombre)}', ${r.importe})">
-                🗑️
-               </button>`
-          }
         </td>
       </tr>
     `;
@@ -920,38 +930,58 @@ window.abrirFichaManual = function(id) {
       '<input type="' + type + '" id="' + idInput + '" value="' + escaparAtributo(val ?? '') + '" style="padding:0.45rem 0.7rem;border:1px solid #CBD5E1;border-radius:0.45rem;font-size:0.88rem;width:100%;" />' +
     '</div>';
 
+  const tienePreview = Boolean(r.tieneArchivo && r.archivoCoincidente);
+  let previewHtml = '';
+  if (tienePreview) {
+    const urlPreview = getApiBaseUrl() + '/api/comprobante-preview?campana=' + encodeURIComponent(r.campana) + '&archivo=' + encodeURIComponent(r.archivoCoincidente);
+    const esPdf = String(r.archivoCoincidente || '').toLowerCase().endsWith('.pdf');
+    previewHtml = esPdf
+      ? '<iframe src="' + urlPreview + '" title="Vista previa PDF" style="width:100%;height:70vh;border:1px solid #E2E8F0;border-radius:0.65rem;background:#F8FAFC;"></iframe>'
+      : '<img src="' + urlPreview + '" alt="' + escaparAtributo(r.archivoCoincidente) + '" style="width:100%;max-height:70vh;object-fit:contain;border:1px solid #E2E8F0;border-radius:0.65rem;background:#F8FAFC;" />';
+  }
+
   modal.innerHTML =
-    '<div style="background:#fff;border-radius:1rem;max-width:620px;width:100%;max-height:90vh;overflow-y:auto;box-shadow:0 20px 40px rgba(0,0,0,0.2);padding:1.35rem;">' +
+    '<div style="background:#fff;border-radius:1rem;max-width:' + (tienePreview ? '1080px' : '620px') + ';width:100%;max-height:90vh;overflow-y:auto;box-shadow:0 20px 40px rgba(0,0,0,0.2);padding:1.35rem;">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;margin-bottom:1rem;border-bottom:1px solid #E2E8F0;padding-bottom:0.75rem;">' +
         '<h3 style="margin:0;font-size:1.15rem;color:#0F172A;">Ficha Completa (Registro #' + escaparHtml(String(r.id)) + ')</h3>' +
         '<button type="button" onclick="document.getElementById(\'modal-ficha-manual\').style.display=\'none\'" style="border:none;background:#F1F5F9;border-radius:0.5rem;padding:0.35rem 0.7rem;cursor:pointer;font-weight:600;">✕</button>' +
       '</div>' +
-      '<form id="form-ficha-manual" style="display:flex;flex-direction:column;gap:0.85rem;">' +
-        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0.75rem;">' +
-          field("Campaña", "fm-campana", "text", r.campana) +
-          field("Fecha", "fm-fecha", "date", r.fecha) +
-          field("Líder", "fm-lider", "text", r.lider || "ESTEVEZ PAOLA") +
-          field("Nombre (Cliente)", "fm-nombre", "text", r.nombre) +
-          field("Destino", "fm-destino", "text", r.destino || "Empresa") +
-          field("Importe ($)", "fm-importe", "number", r.importe) +
-          '<div style="display:flex;flex-direction:column;gap:0.25rem;">' +
-            '<label for="fm-estado" style="font-size:0.8rem;font-weight:600;color:#475569;">Estado</label>' +
-            '<select id="fm-estado" style="padding:0.45rem 0.7rem;border:1px solid #CBD5E1;border-radius:0.45rem;font-size:0.88rem;background:#fff;">' +
-              '<option value="activo" ' + (String(r.estado || "activo").toLowerCase() === "activo" ? "selected" : "") + '>Activo</option>' +
-              '<option value="inactivo" ' + (String(r.estado || "").toLowerCase() === "inactivo" ? "selected" : "") + '>Inactivo</option>' +
-            '</select>' +
+      '<div style="' + (tienePreview ? 'display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,0.95fr);gap:1.25rem;align-items:start;' : '') + '">' +
+        '<form id="form-ficha-manual" style="display:flex;flex-direction:column;gap:0.85rem;">' +
+          '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0.75rem;">' +
+            field("Campaña", "fm-campana", "text", r.campana) +
+            field("Fecha", "fm-fecha", "date", r.fecha) +
+            field("Líder", "fm-lider", "text", r.lider || "ESTEVEZ PAOLA") +
+            field("Nombre (Cliente)", "fm-nombre", "text", r.nombre) +
+            '<div style="display:flex;flex-direction:column;gap:0.25rem;">' +
+              '<label for="fm-destino" style="font-size:0.78rem;color:#64748b;font-weight:600;">Destino</label>' +
+              '<select id="fm-destino" style="padding:0.45rem 0.65rem;border:1px solid #cbd5e1;border-radius:6px;font-size:0.9rem;">' +
+                '<option value="Empresa"' + ((r.destino || "Empresa") === "Empresa" ? " selected" : "") + '>Empresa</option>' +
+                '<option value="Paola (c)"' + (r.destino === "Paola (c)" || r.destino === "Paola" ? " selected" : "") + '>Paola (c)</option>' +
+                '<option value="Paola (e)"' + (r.destino === "Paola (e)" ? " selected" : "") + '>Paola (e)</option>' +
+              '</select>' +
+            '</div>' +
+            field("Importe ($)", "fm-importe", "number", r.importe) +
+            '<div style="display:flex;flex-direction:column;gap:0.25rem;">' +
+              '<label for="fm-estado" style="font-size:0.8rem;font-weight:600;color:#475569;">Estado</label>' +
+              '<select id="fm-estado" style="padding:0.45rem 0.7rem;border:1px solid #CBD5E1;border-radius:0.45rem;font-size:0.88rem;background:#fff;">' +
+                '<option value="activo" ' + (String(r.estado || "activo").toLowerCase() === "activo" ? "selected" : "") + '>Activo</option>' +
+                '<option value="inactivo" ' + (String(r.estado || "").toLowerCase() === "inactivo" ? "selected" : "") + '>Inactivo</option>' +
+              '</select>' +
+            '</div>' +
           '</div>' +
-        '</div>' +
-        field("Observaciones", "fm-observaciones", "text", r.observaciones || "") +
-        '<div style="font-size:0.8rem;color:#64748B;background:#F8FAFC;padding:0.55rem 0.75rem;border-radius:0.5rem;border:1px solid #E2E8F0;">' +
-          '<strong>Archivo en carpeta:</strong> ' + (r.tieneArchivo ? escaparHtml(r.archivoCoincidente || "Sí") : "⚠️ Sin Archivo coincidente") +
-        '</div>' +
-        '<div id="fm-msg" style="font-size:0.85rem;color:#DC2626;display:none;"></div>' +
-        '<div style="display:flex;justify-content:flex-end;gap:0.65rem;margin-top:0.25rem;">' +
-          '<button type="button" onclick="document.getElementById(\'modal-ficha-manual\').style.display=\'none\'" style="padding:0.5rem 1rem;border:1px solid #CBD5E1;background:#fff;border-radius:0.5rem;cursor:pointer;font-weight:600;">Cancelar</button>' +
-          '<button type="submit" style="padding:0.5rem 1.1rem;border:none;background:#0A7BA8;color:#fff;border-radius:0.5rem;cursor:pointer;font-weight:600;">Guardar Cambios</button>' +
-        '</div>' +
-      '</form>' +
+          field("Observaciones", "fm-observaciones", "text", r.observaciones || "") +
+          '<div style="font-size:0.8rem;color:#64748B;background:#F8FAFC;padding:0.55rem 0.75rem;border-radius:0.5rem;border:1px solid #E2E8F0;">' +
+            '<strong>Archivo en carpeta:</strong> ' + (r.tieneArchivo ? escaparHtml(r.archivoCoincidente || "Sí") : "⚠️ Sin Archivo coincidente") +
+          '</div>' +
+          '<div id="fm-msg" style="font-size:0.85rem;color:#DC2626;display:none;"></div>' +
+          '<div style="display:flex;justify-content:flex-end;gap:0.65rem;margin-top:0.25rem;">' +
+            '<button type="button" onclick="document.getElementById(\'modal-ficha-manual\').style.display=\'none\'" style="padding:0.5rem 1rem;border:1px solid #CBD5E1;background:#fff;border-radius:0.5rem;cursor:pointer;font-weight:600;">Cancelar</button>' +
+            '<button type="submit" style="padding:0.5rem 1.1rem;border:none;background:#0A7BA8;color:#fff;border-radius:0.5rem;cursor:pointer;font-weight:600;">Guardar Cambios</button>' +
+          '</div>' +
+        '</form>' +
+        (tienePreview ? '<div style="position:sticky;top:0;">' + previewHtml + '</div>' : '') +
+      '</div>' +
     '</div>';
   modal.style.display = "flex";
 
@@ -960,7 +990,7 @@ window.abrirFichaManual = function(id) {
     const msgEl = document.getElementById("fm-msg");
     msgEl.style.display = "none";
     try {
-      const res = await fetch(API_URL + "/api/registros-manuales", {
+      const res = await fetch(getApiBaseUrl() + "/api/registros-manuales", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -978,10 +1008,77 @@ window.abrirFichaManual = function(id) {
       const data = await res.json();
       if (!res.ok || !data.ok) throw new Error(data.error || "No se pudo guardar");
       modal.style.display = "none";
-      if (typeof cargarRegistrosManuales === "function") cargarRegistrosManuales();
+      if (typeof window.recargarRegistrosManuales === "function") await window.recargarRegistrosManuales();
     } catch (err) {
       msgEl.textContent = "Error: " + err.message;
       msgEl.style.display = "block";
     }
   });
+};
+
+window.verBorradorCliente = async function (nombreCliente) {
+  try {
+    const base = getApiBaseUrl() || window.location.origin;
+    const res = await fetch(`${base}/api/borradores?q=${encodeURIComponent(nombreCliente)}`);
+    const data = await res.json();
+    const lista = Array.isArray(data.borradores) ? data.borradores : [];
+    const borrador = lista.find(b => String(b.cliente || '').trim().toUpperCase() === String(nombreCliente).trim().toUpperCase()) || lista[0];
+    if (!borrador) {
+      alert(`No se encontró un borrador activo para ${nombreCliente}.`);
+      return;
+    }
+
+    let modal = document.getElementById('modal-ver-borrador-cliente');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'modal-ver-borrador-cliente';
+      modal.className = 'login-modal-overlay';
+      modal.innerHTML = `
+        <div class="login-modal-card" style="max-width: 640px; width: 95%; max-height: 85vh; overflow-y: auto; text-align: left;">
+          <button type="button" class="login-modal-close" id="btn-cerrar-modal-borrador">&times;</button>
+          <h2 class="login-title" style="font-size: 1.25rem; margin: 0 0 0.25rem 0;" id="mvb-titulo">Borrador</h2>
+          <p style="margin: 0 0 1rem 0; color: #64748b; font-size: 0.9rem;" id="mvb-sub"></p>
+          <div style="overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 10px;">
+            <table style="width:100%; border-collapse:collapse; font-size:0.88rem;">
+              <thead>
+                <tr style="background:#f8fafc; border-bottom:1px solid #e2e8f0;">
+                  <th style="padding:0.5rem 0.65rem; text-align:left;">Código</th>
+                  <th style="padding:0.5rem 0.65rem; text-align:left;">Descripción</th>
+                  <th style="padding:0.5rem 0.65rem; text-align:right;">Uds</th>
+                  <th style="padding:0.5rem 0.65rem; text-align:right;">PVP</th>
+                </tr>
+              </thead>
+              <tbody id="mvb-tbody"></tbody>
+            </table>
+          </div>
+          <p style="margin: 0.85rem 0 0 0; font-weight: 700; text-align: right; color: #0c4a6e;" id="mvb-total"></p>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      modal.querySelector('#btn-cerrar-modal-borrador').onclick = () => { modal.hidden = true; };
+      modal.onclick = (e) => { if (e.target === modal) modal.hidden = true; };
+    }
+
+    const items = Array.isArray(borrador.datos) ? borrador.datos : [];
+    let total = 0;
+    modal.querySelector('#mvb-titulo').textContent = `Borrador · ${borrador.cliente}`;
+    modal.querySelector('#mvb-sub').textContent = `Campaña: ${borrador.campana} · ${items.length} ítems`;
+    modal.querySelector('#mvb-tbody').innerHTML = items.map(it => {
+      const sub = (Number(it.pvp) || 0) * (Number(it.cantidad) || 0);
+      total += sub;
+      return `
+        <tr style="border-bottom:1px solid #f1f5f9;">
+          <td style="padding:0.45rem 0.65rem;"><strong>${escaparHtml(it.codigo)}</strong></td>
+          <td style="padding:0.45rem 0.65rem;">${escaparHtml(it.descripcion || '')}</td>
+          <td style="padding:0.45rem 0.65rem; text-align:right;">${it.cantidad}</td>
+          <td style="padding:0.45rem 0.65rem; text-align:right;">${formatearMoneda(sub)}</td>
+        </tr>
+      `;
+    }).join('');
+    modal.querySelector('#mvb-total').textContent = `Total PVP: ${formatearMoneda(total)}`;
+    modal.hidden = false;
+  } catch (err) {
+    console.error('Error abriendo borrador:', err);
+    alert('No se pudo cargar el borrador del cliente.');
+  }
 };

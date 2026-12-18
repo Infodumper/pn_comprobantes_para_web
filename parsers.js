@@ -17,14 +17,18 @@ function normalizeDate(str) {
     'diciembre': '12', 'dic': '12', 'dec': '12'
   };
 
-  // 1. Formato DD/MM/AAAA o DD-MM-AAAA (tolerando espacio OCR en mes ej: "20/1 1/2026")
-  let m = str.match(/\b(\d{1,2})\s*[\/\.-]\s*(\d\s*\d|\d{1,2})\s*[\/\.-]\s*(\d{2,4})\b/);
+  // 1. Formato DD/MM/AAAA o DD-MM-AAAA (tolerando espacio OCR en día o mes ej: "1 0/12/2026", "20/1 1/2026")
+  let m = str.match(/\b([0-3]\s+\d|\d{1,2})\s*[\/\.-]\s*([0-1]\s+\d|\d{1,2})\s*[\/\.-]\s*(\d{2,4})\b/);
   if (m) {
-    const d = m[1].padStart(2, '0');
-    const mo = m[2].replace(/\s+/g, '').padStart(2, '0');
-    let y = m[3];
-    if (y.length === 2) y = '20' + y;
-    return `${d}/${mo}/${y}`;
+    const dNum = parseInt(m[1].replace(/\s+/g, ''), 10);
+    const moNum = parseInt(m[2].replace(/\s+/g, ''), 10);
+    if (dNum >= 1 && dNum <= 31 && moNum >= 1 && moNum <= 12) {
+      const d = String(dNum).padStart(2, '0');
+      const mo = String(moNum).padStart(2, '0');
+      let y = m[3];
+      if (y.length === 2) y = '20' + y;
+      return `${d}/${mo}/${y}`;
+    }
   }
 
   // 2. Formato con nombre de mes: 21/octubre/2026, 20/OCT/2026, 18 de noviembre de 2026
@@ -51,9 +55,16 @@ function extractDateFromText(text) {
   let m = clean.match(/\b(\d{1,2}(?:\s*\/\s*|\s+de\s+|\s+)(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|ene|feb|mar|abr|may|jun|jul|ago|sep|set|oct|nov|dic)[a-zA-Z]*(?:\s*\/\s*|\s+de\s+|\s+)\d{2,4})\b/i);
   if (m) return normalizeDate(m[1]);
 
-  // 2. Formato numérico DD/MM/AAAA o DD/MM/AA (incluye "24/1 1/2026" de OCR BNA+)
-  m = clean.match(/\b(\d{1,2}\s*[\/\.-]\s*(?:\d\s*\d|\d{1,2})\s*[\/\.-]\s*\d{2,4})\b/);
-  if (m) return normalizeDate(m[1]);
+  // 2. Formato numérico DD/MM/AAAA o DD/MM/AA (incluye "1 0/12/2026" Galicia y "24/1 1/2026" BNA+)
+  const numRegex = /\b([0-3]\s+\d|\d{1,2})\s*[\/\.-]\s*([0-1]\s+\d|\d{1,2})\s*[\/\.-]\s*(\d{2,4})\b/g;
+  let match;
+  while ((match = numRegex.exec(clean)) !== null) {
+    const dNum = parseInt(match[1].replace(/\s+/g, ''), 10);
+    const moNum = parseInt(match[2].replace(/\s+/g, ''), 10);
+    if (dNum >= 1 && dNum <= 31 && moNum >= 1 && moNum <= 12) {
+      return normalizeDate(match[0]);
+    }
+  }
 
   return "";
 }
@@ -67,6 +78,11 @@ function parseDestinatarioFromText(text) {
       /\b30-?70865775-?8\b/.test(clean) ||
       /\b0720164220000001\s*1?\s*25540\b/.test(clean)) {
     return "Empresa";
+  }
+
+  // Si contiene alguna variación de Paola Estévez (ej: "Paola Adriana,estevez"), se unifica como "Paola Estévez"
+  if (/\b(?:paola\s+adriana[\s,]*est[eé]vez|paola\s+est[eé]vez|est[eé]vez[\s,]+paola(?:\s+adriana)?)\b/i.test(clean)) {
+    return "Paola Estévez";
   }
 
   const normalizarDest = (val) => {
@@ -413,7 +429,7 @@ function getLeaderFromSubfolder(relativePath) {
 
   const parts = dir.split(/[\\\/]/);
   const firstSub = parts[0].trim();
-  const cleaned = firstSub.replace(/^[a-zA-Z]\d{4}\s*[-_]?\s*/i, '').trim();
+  const cleaned = firstSub.replace(/^[a-zA-Z]?\d{4}\s*[-_]?\s*/i, '').trim();
   return (cleaned || firstSub).toUpperCase() || "ESTEVEZ PAOLA";
 }
 

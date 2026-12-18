@@ -133,9 +133,11 @@ const dom = {
 
   // Cabeceras ordenables
   thSortNombre: document.getElementById("th-sort-nombre"),
+  thSortLider: document.getElementById("th-sort-lider"),
   btnSortCliente: document.getElementById("btn-sort-cliente"),
   btnSortMonto: document.getElementById("btn-sort-monto"),
   sortIndNombre: document.getElementById("sort-ind-nombre"),
+  sortIndLider: document.getElementById("sort-ind-lider"),
   sortIndCliente: document.getElementById("sort-ind-cliente"),
   sortIndMonto: document.getElementById("sort-ind-monto"),
 
@@ -153,6 +155,21 @@ const dom = {
    INICIALIZACIÓN
    ------------------------------------------------------------- */
 document.addEventListener("DOMContentLoaded", () => {
+  const activarTabPorHash = () => {
+    const h = (window.location.hash || "").toLowerCase();
+    const map = {
+      "#registrar": "seccion-registrar",
+      "#cargar": "seccion-cargar",
+      "#ver": "seccion-consultar"
+    };
+    const targetId = map[h];
+    if (targetId) {
+      switchView(targetId);
+    }
+  };
+  activarTabPorHash();
+  window.addEventListener("hashchange", activarTabPorHash);
+
   setupNavigation();
   setupLoginModal();
   setupManualModule();
@@ -187,6 +204,16 @@ function switchView(targetId) {
     view.classList.toggle("is-active", isActive);
     view.style.display = isActive ? "block" : "none";
   });
+
+  const titleEl = document.querySelector(".header__title");
+  if (titleEl) {
+    const mapTitles = {
+      "seccion-registrar": "Comprobantes / Registrar",
+      "seccion-cargar": "Comprobantes / Cargar",
+      "seccion-consultar": "Comprobantes / Ver"
+    };
+    titleEl.textContent = mapTitles[targetId] || "Comprobantes";
+  }
 
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -273,10 +300,32 @@ async function ejecutarConsultaComprobantes(dni) {
     state.clientName = String(respuesta.cliente || "Cliente Registrado").trim();
     state.comprobantes = Array.isArray(respuesta.comprobantes) ? respuesta.comprobantes : [];
 
-    // Pre-procesar extracción de campaña en cada comprobante
+    // Pre-procesar extracción de campaña en cada comprobante y resolver Líder desde BD local
     state.comprobantes.forEach((item) => {
       item._campana = extraerCampanaDeItem(item);
+      item._lider = item.lider || "";
     });
+
+    try {
+      const nombresArch = state.comprobantes.map((i) => i.nombreArchivo).filter(Boolean);
+      if (nombresArch.length) {
+        const resLid = await fetch(`${getApiBaseUrl()}/api/comprobantes/resolver-lideres`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ archivos: nombresArch })
+        });
+        if (resLid.ok) {
+          const dataLid = await resLid.json();
+          if (dataLid && dataLid.ok && dataLid.lideres) {
+            state.comprobantes.forEach((item) => {
+              if (!item._lider && item.nombreArchivo && dataLid.lideres[item.nombreArchivo]) {
+                item._lider = dataLid.lideres[item.nombreArchivo];
+              }
+            });
+          }
+        }
+      }
+    } catch (_) {}
 
     actualizarSelectorCampanas(state.comprobantes);
 
@@ -338,9 +387,9 @@ function filtrarYRenderizarResultados() {
       }
     }
 
-    // 2. Filtro por Texto libre (archivo, campaña, tipo, fecha, monto)
+    // 2. Filtro por Texto libre (archivo, campaña, líder, tipo, fecha, monto)
     if (!query) return true;
-    const texto = normalizarTexto(`${item.nombreArchivo || ""} ${item._campana || ""} ${item.tipo || ""} ${item.fecha || ""} ${item.monto || ""}`);
+    const texto = normalizarTexto(`${item.nombreArchivo || ""} ${item._campana || ""} ${item._lider || ""} ${item.tipo || ""} ${item.fecha || ""} ${item.monto || ""}`);
     return texto.includes(query);
   });
 
@@ -412,6 +461,7 @@ function renderTarjetaComprobante(item) {
   const monto = item.monto ? String(item.monto).trim() : "—";
   const tipo = item.tipo ? item.tipo : "Transferencia";
   const campana = item._campana || "";
+  const lider = item._lider || "";
 
   return `
     <article class="receipt-card">
@@ -432,6 +482,7 @@ function renderTarjetaComprobante(item) {
           </svg>
           <span>${escaparHtml(fechaStr)}</span>
         </p>
+        ${lider ? `<p class="receipt-card__meta"><span><strong>Líder:</strong> ${escaparHtml(lider)}</span></p>` : ""}
         <p class="receipt-card__amount">
           <span>Monto:</span> ${escaparHtml(monto)}
         </p>
@@ -457,7 +508,7 @@ function renderTarjetaComprobante(item) {
 
 function renderVistaTabla(comprobantes) {
   if (!comprobantes.length) {
-    dom.tablaBody.innerHTML = `<tr><td colspan="6" class="text-center">No hay comprobantes para mostrar.</td></tr>`;
+    dom.tablaBody.innerHTML = `<tr><td colspan="7" class="text-center">No hay comprobantes para mostrar.</td></tr>`;
     return;
   }
 
@@ -466,11 +517,13 @@ function renderVistaTabla(comprobantes) {
     const monto = item.monto ? String(item.monto).trim() : "—";
     const enlace = enlaceSeguro(item.url);
     const campana = item._campana || "";
+    const lider = item._lider || "";
 
     return `
       <tr>
         <td><strong>${escaparHtml(fecha)}</strong></td>
         <td>${campana ? `<span class="badge badge--campana">${escaparHtml(campana)}</span>` : `<span style="color:var(--gris-medio);">—</span>`}</td>
+        <td>${lider ? escaparHtml(lider) : `<span style="color:var(--gris-medio);">—</span>`}</td>
         <td>${escaparHtml(item.nombreArchivo || "Comprobante")}</td>
         <td><span class="badge badge--accent">${escaparHtml(item.tipo || "Transferencia")}</span></td>
         <td class="text-right"><strong style="color:var(--verde-suave);">${escaparHtml(monto)}</strong></td>
@@ -648,7 +701,7 @@ async function exportarAExcel() {
     ["Campaña", state.filtroCampanaResultados !== "todas" ? state.filtroCampanaResultados : "Todas"],
     ["Fecha de Exportación", new Date().toLocaleString("es-AR")],
     [],
-    ["Fecha", "Hora", "Campaña", "Comprobante", "Tipo", "Monto", "Enlace al Archivo"]
+    ["Fecha", "Hora", "Campaña", "Líder", "Comprobante", "Tipo", "Monto", "Enlace al Archivo"]
   ];
 
   lista.forEach((item) => {
@@ -656,6 +709,7 @@ async function exportarAExcel() {
       item.fecha || "",
       item.hora || "",
       item._campana || "",
+      item._lider || "",
       item.nombreArchivo || "Comprobante",
       item.tipo || "Transferencia",
       item.monto || "",
@@ -668,7 +722,7 @@ async function exportarAExcel() {
     nombreArchivo: `comprobantes_${state.currentDni}${sufijoCamp}_${fechaHoyIso()}.xlsx`,
     nombreHoja: "Comprobantes",
     filas,
-    colWidths: [14, 10, 12, 34, 16, 16, 48]
+    colWidths: [14, 10, 12, 22, 34, 16, 16, 48]
   });
 }
 
@@ -679,7 +733,7 @@ function exportarAJson() {
   if (!lista.length) return;
 
   const data = {
-    sistema: "Comprobantes Perla Negra SRL",
+    sistema: "Comprobantes Costa Atlántica",
     cliente: state.clientName,
     dni: state.currentDni,
     campanaFiltrada: state.filtroCampanaResultados,
@@ -896,13 +950,6 @@ function setupCampanaModule() {
     });
   }
 
-  // Botón para forzar subida de comprobantes seleccionados (incluso de No Empresa)
-  if (dom.btnForzarSubida) {
-    dom.btnForzarSubida.addEventListener("click", async () => {
-      await subirComprobantesFaltantes(false, true);
-    });
-  }
-
   // Botón para exportar comprobantes de la campaña a Excel (.xlsx nativo) con filtros activos
   if (dom.btnGenerarExcelCampana) {
     dom.btnGenerarExcelCampana.addEventListener("click", async () => {
@@ -926,7 +973,7 @@ function setupCampanaModule() {
         ["Total Registros Filtrados", lista.length],
         ["Fecha de Exportación", new Date().toLocaleString("es-AR")],
         [],
-        ["NRO", "CAMPAÑA", "FECHA", "CLIENTE (ARCHIVO)", "IMPORTE ($)", "BANCO ORIGEN", "DESTINO", "EMISOR OCR", "CÓDIGO REFERENCIA", "ESTADO", "ARCHIVO"]
+        ["NRO", "CAMPAÑA", "FECHA", "LÍDER", "CLIENTE (ARCHIVO)", "IMPORTE ($)", "BANCO ORIGEN", "DESTINO", "EMISOR OCR", "CÓDIGO REFERENCIA", "ESTADO", "ARCHIVO"]
       ];
 
       lista.forEach((item, idx) => {
@@ -935,6 +982,7 @@ function setupCampanaModule() {
           idx + 1,
           campana,
           item.fecha || "",
+          item.lider || "",
           item.cliente || item.nombre || "",
           montoNum,
           item.origen || "No identificado",
@@ -952,7 +1000,7 @@ function setupCampanaModule() {
         nombreArchivo: `comprobantes_campana_${campana}${sufijoTab}${sufijoDest}_${fechaHoyIso()}.xlsx`,
         nombreHoja: `Campana_${campana}`,
         filas,
-        colWidths: [8, 12, 14, 34, 16, 22, 16, 28, 24, 14, 42]
+        colWidths: [8, 12, 14, 22, 34, 16, 22, 16, 28, 24, 14, 42]
       });
     });
   }
@@ -1006,6 +1054,13 @@ function setupCampanaModule() {
     });
   }
 
+  // Ordenamiento por Líder
+  if (dom.thSortLider) {
+    dom.thSortLider.addEventListener("click", () => {
+      alternarOrdenCampana("lider");
+    });
+  }
+
   // Ordenamiento por Cliente
   if (dom.btnSortCliente) {
     dom.btnSortCliente.addEventListener("click", (e) => {
@@ -1052,6 +1107,11 @@ function actualizarIndicadoresOrden() {
     dom.sortIndNombre.className = `sort-indicator ${campo === "nombre" ? "sort-indicator--active" : ""}`;
   }
 
+  if (dom.sortIndLider) {
+    dom.sortIndLider.textContent = campo === "lider" ? (direccion === "asc" ? iconoAsc : iconoDesc) : iconoNeutro;
+    dom.sortIndLider.className = `sort-indicator ${campo === "lider" ? "sort-indicator--active" : ""}`;
+  }
+
   if (dom.btnSortCliente && dom.sortIndCliente) {
     const esActivo = campo === "cliente";
     dom.btnSortCliente.classList.toggle("is-active", esActivo);
@@ -1086,7 +1146,7 @@ function getTodosArchivosFiltradosYSort() {
     if (destTab === "no_empresa" && isEmp) return false;
 
     if (!query) return true;
-    const searchString = normalizarTexto(`${item.nombre} ${item.cliente || ""} ${item.monto || ""} ${item.destinatario || ""} ${item.origen || ""}`);
+    const searchString = normalizarTexto(`${item.nombre} ${item.cliente || ""} ${item.lider || ""} ${item.monto || ""} ${item.destinatario || ""} ${item.origen || ""}`);
     return searchString.includes(query);
   });
 
@@ -1097,6 +1157,10 @@ function getTodosArchivosFiltradosYSort() {
     let cmp = 0;
     if (campo === "nombre") {
       cmp = a.nombre.localeCompare(b.nombre, undefined, { numeric: true, sensitivity: "base" });
+    } else if (campo === "lider") {
+      const la = (a.lider || "").trim();
+      const lb = (b.lider || "").trim();
+      cmp = la.localeCompare(lb, "es", { sensitivity: "base" });
     } else if (campo === "cliente") {
       const ca = (a.cliente || "").trim();
       const cb = (b.cliente || "").trim();
@@ -1279,19 +1343,6 @@ function actualizarEstadoBotonSubir() {
     }
   }
 
-  // 3. Botón "Forzar Subida" (cuando está activo el filtro No Empresa o hay comprobantes No Empresa seleccionados)
-  if (dom.btnForzarSubida) {
-    if (cantSeleccionados > 0 && (esTabNoEmpresa || haySeleccionadosNoEmpresa)) {
-      dom.btnForzarSubida.style.display = "inline-flex";
-      dom.btnForzarSubida.disabled = state.isUploadingBatch;
-      if (dom.labelForzarSubida) {
-        dom.labelForzarSubida.textContent = `Forzar Subida (${cantSeleccionados} comprobante${cantSeleccionados > 1 ? "s" : ""})`;
-      }
-    } else {
-      dom.btnForzarSubida.style.display = "none";
-    }
-  }
-
   // Actualizar checkbox maestro
   if (dom.checkMarcarTodos) {
     const visiblesPendientes = getArchivosVisibles().filter(a => a.estado === "PENDIENTE");
@@ -1429,6 +1480,11 @@ async function cargarCampanasDisponibles() {
       if (dom.campanasTagsList) {
         dom.campanasTagsList.innerHTML = `<span style="font-size:0.8rem; color:var(--gris-medio);">No se detectaron carpetas de campaña en ${data.basePath || "Drive"}.</span>`;
       }
+      const savedCampana = localStorage.getItem("comprobantes_v2_cargar_campana");
+      if (savedCampana && dom.inputCampanaCode && Array.from(dom.inputCampanaCode.options).some(o => o.value === savedCampana)) {
+        dom.inputCampanaCode.value = savedCampana;
+        ejecutarEscaneoCampana();
+      }
     }
   } catch (err) {
     console.warn("Servidor API local no disponible en puerto 8086:", err);
@@ -1482,6 +1538,7 @@ async function ejecutarEscaneoCampana() {
     }
 
     state.campanaActual = cleanCode;
+    localStorage.setItem("comprobantes_v2_cargar_campana", cleanCode);
     state.campanaData = data;
     state.loteActual = 1;
 
@@ -1499,8 +1556,32 @@ async function ejecutarEscaneoCampana() {
   }
 }
 
+window.addEventListener("comprobantes:manual-actualizado", async () => {
+  if (!state.campanaActual || state.isScanning) return;
+  try {
+    const data = await fetchEscanearCampana(state.campanaActual);
+    if (data && data.ok) {
+      state.campanaData = data;
+      renderResumenCampana(data);
+    }
+  } catch (err) {
+    console.warn("No se pudo refrescar la campaña actual tras actualizar registro manual:", err);
+  }
+});
+
 function renderResumenCampana(data) {
   dom.resumenCampanaCodigo.textContent = data.campana;
+  const mesEl = document.getElementById("resumen-campana-mes");
+  if (mesEl && /^\d{4}$/.test(String(data.campana || ""))) {
+    const meses = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
+    const mm = parseInt(String(data.campana).slice(0, 2), 10);
+    const aa = String(data.campana).slice(2, 4);
+    if (mm >= 1 && mm <= 12) {
+      mesEl.textContent = `${meses[mm - 1]} 20${aa}`;
+    } else {
+      mesEl.textContent = "";
+    }
+  }
   const carpetaCorta = String(data.carpeta || "").replace(/\.shortcut-targets-by-id[\\/][^\\/]+/i, "Google-Drive");
   dom.resumenCampanaCarpeta.textContent = `Carpeta: ${carpetaCorta}`;
 
@@ -1540,7 +1621,7 @@ function renderTablaArchivosCampana() {
   const filtrados = getArchivosVisibles();
 
   if (!filtrados.length) {
-    dom.tablaArchivosCampanaBody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 2rem; color: var(--gris-medio);">No hay archivos para el filtro seleccionado.</td></tr>`;
+    dom.tablaArchivosCampanaBody.innerHTML = `<tr><td colspan="8" class="text-center" style="padding: 2rem; color: var(--gris-medio);">No hay archivos para el filtro seleccionado.</td></tr>`;
     actualizarEstadoBotonSubir();
     return;
   }
@@ -1651,17 +1732,37 @@ function renderTablaArchivosCampana() {
           <div style="font-weight: 500;">${escaparHtml(item.cliente || "—")}</div>
           ${item.monto ? `<div class="receipt-amount">$ ${escaparHtml(item.monto)}</div>` : ""}
         </td>
-        <td class="text-center" style="width: 80px;">
+        <td class="text-center" style="font-size: 0.83rem; color: #334155; width: 110px;">
+          ${escaparHtml(item.lider || "—")}
+        </td>
+        <td class="text-center" style="width: 64px;">
           <div class="receipt-thumb-wrap">
             ${imagenHtml}
           </div>
         </td>
-        <td class="text-center" style="width: 90px;">
+        <td class="text-center" style="width: 64px;">
+          ${(() => {
+            const ep = item.estadoPedido || 'rojo';
+            const color = ep === 'verde' ? '#16A34A' : (ep === 'azul' ? '#2563EB' : (ep === 'naranja' ? '#F97316' : '#DC2626'));
+            const title = ep === 'verde'
+              ? 'Tiene pedido en la campaña'
+              : (ep === 'azul'
+                ? `Pedido parecido: ${item.pedidoParecido || ''}`
+                : (ep === 'naranja'
+                  ? 'Tiene borrador en el sistema, pero no figura en pedidos'
+                  : 'Sin pedido ni borrador en esta campaña'));
+            if (ep === 'naranja') {
+              return `<button type="button" onclick="window.verBorradorCliente('${escaparAtributo(item.cliente || '')}')" style="display: inline-block; width: 13px; height: 13px; border-radius: 3px; background-color: ${color}; border: none; padding: 0; cursor: pointer; vertical-align: middle;" title="Tiene borrador en el sistema — Clic para ver"></button>`;
+            }
+            return `<span style="display: inline-block; width: 13px; height: 13px; border-radius: 3px; background-color: ${color}; vertical-align: middle;" title="${escaparAtributo(title)}"></span>`;
+          })()}
+        </td>
+        <td class="text-center" style="width: 82px;">
           ${item.registradoManual
             ? `<span style="display: inline-block; width: 12px; height: 12px; border-radius: 50%; background-color: #16A34A;" title="Cargado manualmente en la pestaña Registrados"></span>`
-            : `<span style="display: inline-block; width: 12px; height: 12px; border-radius: 50%; background-color: #DC2626;" title="No registrado manualmente"></span>`}
+            : `<button type="button" onclick="abrirModalRegistrarDesdeArchivo('${escaparHtml(item.nombre).replace(/'/g, "\\'")}')" style="display: inline-block; width: 12px; height: 12px; border-radius: 50%; background-color: #DC2626; border: none; padding: 0; cursor: pointer; vertical-align: middle;" title="No registrado manualmente — Clic para registrar"></button>`}
         </td>
-        <td class="text-center" style="width: 70px;">
+        <td class="text-center" style="width: 68px;">
           ${badgeEstadoHtml}
         </td>
       </tr>
@@ -1701,6 +1802,116 @@ window.toggleSeleccionArchivo = function (nombre, checked) {
 
   actualizarEstadoBotonSubir();
 };
+
+function abrirModalRegistrar(preload = null) {
+  const modal = document.getElementById("modal-registrar-comprobante");
+  if (!modal) return;
+
+  if (preload) {
+    const elCampana = document.getElementById("manual-campana");
+    const elNombre = document.getElementById("manual-nombre");
+    const elImporte = document.getElementById("manual-importe");
+    const elDestino = document.getElementById("manual-destino");
+    const elLider = document.getElementById("manual-lider");
+    const elFecha = document.getElementById("manual-fecha");
+
+    if (elCampana && preload.campana) elCampana.value = preload.campana;
+    if (elNombre && preload.cliente) elNombre.value = preload.cliente;
+    if (elImporte && preload.monto) {
+      const num = parseFloat(String(preload.monto).replace(/[^0-9.,]/g, "").replace(",", "."));
+      if (!isNaN(num) && num > 0) elImporte.value = num;
+    }
+    if (elDestino && preload.destinatario) {
+      const dest = /paola/i.test(preload.destinatario) ? "Paola (c)" : "Empresa";
+      elDestino.value = dest;
+    }
+    if (elLider && preload.lider) {
+      const opt = Array.from(elLider.options).find(o => o.value.toUpperCase() === String(preload.lider).toUpperCase());
+      if (opt) elLider.value = opt.value;
+    }
+    if (elFecha && preload.fecha) {
+      const m = String(preload.fecha).match(/(\d{4}-\d{2}-\d{2})/);
+      if (m) elFecha.value = m[1];
+    }
+  }
+
+  const previewBox = document.getElementById("modal-registrar-preview");
+  const previewBody = document.getElementById("modal-registrar-preview-body");
+  const previewLink = document.getElementById("modal-registrar-preview-link");
+  const modalCard = document.getElementById("modal-registrar-card");
+
+  if (previewBox && previewBody) {
+    if (preload && preload.urlPreview) {
+      previewBox.hidden = false;
+      previewBox.style.display = "flex";
+      if (previewLink) previewLink.href = preload.urlPreview;
+      if (modalCard) modalCard.style.maxWidth = "1120px";
+
+      if (preload.isPdf) {
+        previewBody.innerHTML = `<iframe src="${preload.urlPreview}" style="width: 100%; height: 58vh; border: none; border-radius: 8px;"></iframe>`;
+      } else {
+        previewBody.innerHTML = `<img src="${preload.urlPreview}" alt="Comprobante" style="max-width: 100%; max-height: 60vh; object-fit: contain; border-radius: 6px;" />`;
+      }
+    } else {
+      previewBox.hidden = true;
+      previewBox.style.display = "none";
+      previewBody.innerHTML = "";
+      if (modalCard) modalCard.style.maxWidth = "820px";
+    }
+  }
+
+  modal.hidden = false;
+}
+
+function cerrarModalRegistrar() {
+  const modal = document.getElementById("modal-registrar-comprobante");
+  if (modal) modal.hidden = true;
+}
+
+window.abrirModalRegistrar = abrirModalRegistrar;
+window.cerrarModalRegistrar = cerrarModalRegistrar;
+
+window.abrirModalRegistrarDesdeArchivo = function (nombre) {
+  const item = state.campanaData?.archivos?.find(a => a.nombre === nombre);
+  if (!item) {
+    abrirModalRegistrar();
+    return;
+  }
+  const ext = (item.nombre.split(".").pop() || "").toLowerCase();
+  const isPdf = ext === "pdf";
+  const campana = state.campanaActual || state.campanaData?.campana || "";
+  const urlPreview = `${getApiBaseUrl()}/api/comprobante-preview?campana=${encodeURIComponent(campana)}&archivo=${encodeURIComponent(item.nombre)}`;
+
+  abrirModalRegistrar({
+    campana,
+    cliente: item.cliente || "",
+    monto: item.monto || "",
+    destinatario: item.destinatario || "",
+    lider: item.lider || "",
+    fecha: item.fecha || "",
+    urlPreview,
+    isPdf,
+  });
+};
+
+document.addEventListener("DOMContentLoaded", () => {
+  const btnAbrir = document.getElementById("btn-abrir-registrar-comprobante");
+  const btnCerrar = document.getElementById("btn-cerrar-modal-registrar");
+  const modal = document.getElementById("modal-registrar-comprobante");
+
+  if (btnAbrir) btnAbrir.addEventListener("click", () => abrirModalRegistrar());
+  if (btnCerrar) btnCerrar.addEventListener("click", cerrarModalRegistrar);
+  if (modal) {
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) cerrarModalRegistrar();
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && modal && !modal.hidden) {
+      cerrarModalRegistrar();
+    }
+  });
+});
 
 /**
  * Procesa y sube comprobantes pendientes en bloques de hasta 10,
@@ -1981,37 +2192,51 @@ window.abrirFichaComprobante = function(nombreArchivo) {
   const fmtFecha = (f) => f ? new Date(f).toLocaleString('es-AR') : '—';
   const row = (label, val) => '<tr><th style="text-align:left;padding:0.45rem 0.75rem;background:#F8FAFC;color:#475569;font-size:0.82rem;border-bottom:1px solid #E2E8F0;width:38%;">' + label + '</th><td style="padding:0.45rem 0.75rem;font-size:0.85rem;border-bottom:1px solid #E2E8F0;word-break:break-word;">' + val + '</td></tr>';
 
+  const urlPreview = `${getApiBaseUrl()}/api/comprobante-preview?campana=${encodeURIComponent(state.campanaActual)}&archivo=${encodeURIComponent(item.nombre)}`;
+  const esPdf = String(item.nombre || '').toLowerCase().endsWith('.pdf');
+  const previewHtml = esPdf
+    ? '<iframe src="' + urlPreview + '" title="Vista previa PDF" style="width:100%;height:70vh;border:1px solid #E2E8F0;border-radius:0.65rem;background:#F8FAFC;"></iframe>'
+    : '<img src="' + urlPreview + '" alt="' + escaparAtributo(item.nombre) + '" style="width:100%;max-height:70vh;object-fit:contain;border:1px solid #E2E8F0;border-radius:0.65rem;background:#F8FAFC;" />';
+
   modal.innerHTML =
-    '<div style="background:#fff;border-radius:1rem;max-width:640px;width:100%;max-height:88vh;overflow-y:auto;box-shadow:0 20px 40px rgba(0,0,0,0.2);padding:1.35rem;">' +
+    '<div style="background:#fff;border-radius:1rem;max-width:1080px;width:100%;max-height:90vh;overflow-y:auto;box-shadow:0 20px 40px rgba(0,0,0,0.2);padding:1.35rem;">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;margin-bottom:1rem;border-bottom:1px solid #E2E8F0;padding-bottom:0.75rem;">' +
         '<h3 style="margin:0;font-size:1.15rem;color:#0F172A;">Ficha Completa del Comprobante</h3>' +
         '<button type="button" onclick="document.getElementById(\'modal-ficha-comprobante\').style.display=\'none\'" style="border:none;background:#F1F5F9;border-radius:0.5rem;padding:0.35rem 0.7rem;cursor:pointer;font-weight:600;">✕</button>' +
       '</div>' +
-      '<div style="margin-bottom:1rem;padding:0.75rem;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:0.65rem;display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">' +
-        '<label for="ficha-select-destino" style="font-weight:600;font-size:0.88rem;color:#1E293B;">Destino (Para):</label>' +
-        '<select id="ficha-select-destino" style="padding:0.45rem 0.75rem;border:1px solid #CBD5E1;border-radius:0.5rem;font-size:0.88rem;background:#fff;min-width:200px;">' +
-          '<option value="Empresa" ' + (destActual === 'Empresa' ? 'selected' : '') + '>Empresa (Perla Negra)</option>' +
-          '<option value="Paola Estévez" ' + (destActual === 'Paola Estévez' ? 'selected' : '') + '>Paola Estévez</option>' +
-          '<option value="No identificado" ' + (destActual !== 'Empresa' && destActual !== 'Paola Estévez' ? 'selected' : '') + '>No identificado</option>' +
-        '</select>' +
+      '<div style="display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,0.95fr);gap:1.25rem;align-items:start;">' +
+        '<div>' +
+          '<div style="margin-bottom:1rem;padding:0.75rem;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:0.65rem;display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">' +
+            '<label for="ficha-select-destino" style="font-weight:600;font-size:0.88rem;color:#1E293B;">Destino (Para):</label>' +
+            '<select id="ficha-select-destino" style="padding:0.45rem 0.75rem;border:1px solid #CBD5E1;border-radius:0.5rem;font-size:0.88rem;background:#fff;min-width:200px;">' +
+              '<option value="Empresa" ' + (destActual === 'Empresa' ? 'selected' : '') + '>Empresa (Perla Negra)</option>' +
+              '<option value="Paola Estévez" ' + (destActual === 'Paola Estévez' ? 'selected' : '') + '>Paola Estévez</option>' +
+              '<option value="No identificado" ' + (destActual !== 'Empresa' && destActual !== 'Paola Estévez' ? 'selected' : '') + '>No identificado</option>' +
+            '</select>' +
+          '</div>' +
+          '<table style="width:100%;border-collapse:collapse;border:1px solid #E2E8F0;border-radius:0.5rem;overflow:hidden;"><tbody>' +
+            row('Archivo', escaparHtml(item.nombre)) +
+            row('Ruta Relativa', escaparHtml(item.rutaRelativa || '—')) +
+            row('Estado', escaparHtml(item.estado || 'PENDIENTE')) +
+            row('Líder', escaparHtml(item.lider || '—')) +
+            row('Cliente (Archivo)', escaparHtml(item.cliente || '—')) +
+            row('Importe (Archivo)', item.monto != null ? '$ ' + escaparHtml(String(item.monto)) : '—') +
+            row('Importe (OCR)', item.montoDoc != null ? '$ ' + escaparHtml(String(item.montoDoc)) : '—') +
+            row('Banco Origen (OCR)', escaparHtml(item.origen || 'No identificado')) +
+            row('Destino (Para)', escaparHtml(destActual)) +
+            row('Código Referencia', escaparHtml(item.codigoReferencia || '—')) +
+            row('Fecha Comprobante', escaparHtml(item.fecha || '—')) +
+            row('Emisor / Realiza', escaparHtml(item.realiza || '—')) +
+            row('Tamaño', fmtBytes(item.tamano)) +
+            row('Modificado en Drive', fmtFecha(item.fechaModificacion)) +
+            row('Verificado en Portal', item.verificadoInfo ? 'Sí ($' + Number(item.verificadoInfo.monto).toLocaleString('es-AR') + ')' : 'No') +
+            row('Duplicados', (item.duplicadoConArchivos && item.duplicadoConArchivos.length) ? escaparHtml(item.duplicadoConArchivos.join(', ')) : 'Ninguno') +
+          '</tbody></table>' +
+        '</div>' +
+        '<div style="position:sticky;top:0;">' +
+          previewHtml +
+        '</div>' +
       '</div>' +
-      '<table style="width:100%;border-collapse:collapse;border:1px solid #E2E8F0;border-radius:0.5rem;overflow:hidden;"><tbody>' +
-        row('Archivo', escaparHtml(item.nombre)) +
-        row('Ruta Relativa', escaparHtml(item.rutaRelativa || '—')) +
-        row('Estado', escaparHtml(item.estado || 'PENDIENTE')) +
-        row('Cliente (Archivo)', escaparHtml(item.cliente || '—')) +
-        row('Importe (Archivo)', item.monto != null ? '$ ' + escaparHtml(String(item.monto)) : '—') +
-        row('Importe (OCR)', item.montoDoc != null ? '$ ' + escaparHtml(String(item.montoDoc)) : '—') +
-        row('Banco Origen (OCR)', escaparHtml(item.origen || 'No identificado')) +
-        row('Destino (Para)', escaparHtml(destActual)) +
-        row('Código Referencia', escaparHtml(item.codigoReferencia || '—')) +
-        row('Fecha Comprobante', escaparHtml(item.fecha || '—')) +
-        row('Emisor / Realiza', escaparHtml(item.realiza || '—')) +
-        row('Tamaño', fmtBytes(item.tamano)) +
-        row('Modificado en Drive', fmtFecha(item.fechaModificacion)) +
-        row('Verificado en Portal', item.verificadoInfo ? 'Sí ($' + Number(item.verificadoInfo.monto).toLocaleString('es-AR') + ')' : 'No') +
-        row('Duplicados', (item.duplicadoConArchivos && item.duplicadoConArchivos.length) ? escaparHtml(item.duplicadoConArchivos.join(', ')) : 'Ninguno') +
-      '</tbody></table>' +
     '</div>';
   modal.style.display = 'flex';
   document.getElementById('ficha-select-destino').addEventListener('change', (e) => {

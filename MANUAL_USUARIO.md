@@ -198,6 +198,8 @@ Información intercambiada con la API central de Perla Negra (Google Apps Script
 * **Ficha Completa Editable en Registrar**: Al hacer clic sobre el nombre del cliente en *Comprobantes Registrados* se abre un pop-up donde se pueden modificar todos los campos del registro (`Campaña`, `Fecha`, `Líder`, `Nombre`, `Destino`, `Importe`, `Estado`, `Observaciones`).
 * **Carpetas de Campaña sin `C`**: Se soporta la nomenclatura `nnAA TOTAL` (ej. `1226 TOTAL`) además de las carpetas históricas `CnnAA TOTAL`.
 * **Cuenta Corriente**: Nuevo submódulo `Comprobantes › Cuenta Corriente` para cruzar los pagos imputados en el Excel de Perla Negra contra los comprobantes cargados en el sistema.
+* **Panel de Control (`Comprobantes/dashboard.html`)**: Nueva pantalla principal del módulo con filtros multi-campaña/líder, 4 fichas interactivas (Drive, Registrados/Cargados, Empresa → Acreditados, Empresa → Cuenta Corriente), matriz de gestión inline arriba y 4 gráficos comparativos abajo.
+* **Sección Acreditados**: La pestaña *Ver* fue renombrada a **Acreditados** (`#acreditados`, manteniendo compatibilidad con `#ver`).
 
 ---
 
@@ -249,10 +251,10 @@ Esta sección resume el recorrido completo de un comprobante desde que se guarda
      * **Rojo**: sin pedido ni borrador.
    * **Columna Registrado** *(punto)*: **Verde** si ya está vinculado a un comprobante manual activo; **Rojo** si falta registrarlo (clic para abrir el formulario precargado).
 
-### 11.4 Etapa 4 · Subida al Portal de Perla Negra y Verificación (`Cargar` → `Ver`)
+### 11.4 Etapa 4 · Subida al Portal de Perla Negra y Verificación (`Cargar` → `Acreditados`)
 1. Desde **Cargar**, se seleccionan hasta **10 comprobantes** por lote y se envían al portal de Perla Negra (Apps Script).
    * Al enviarse, quedan guardados como **`E` (Enviado)** y no pueden volver a seleccionarse.
-2. En **Comprobantes › Ver**, al consultar por **DNI del cliente**, el sistema trae lo que ya auditó Perla Negra y lo guarda localmente (`comprobantes_portal`).
+2. En **Comprobantes › Acreditados**, al consultar por **DNI del cliente**, el sistema trae lo que ya auditó Perla Negra y lo guarda localmente (`comprobantes_portal`).
    * Cuando un comprobante aparece en esa consulta con **importe auditado mayor a 0**, al volver a escanear en *Cargar* pasa automáticamente de `E` (Enviado) a **`V` (Verificado)**.
 
 ### 11.5 Etapa 5 · Verificación de Cuenta Corriente con Excel (`Comprobantes › Cuenta Corriente`)
@@ -272,7 +274,7 @@ Esta sección resume el recorrido completo de un comprobante desde que se guarda
 | **1. Archivo** | Google Drive | Nomenclatura `nnAA xxxx nombre.ext` y carpeta de campaña | Carpeta detectada en desplegable |
 | **2. Registro** | `Comprobantes › Registrar` | Existencia en Drive + pedido/borrador + borrado lógico | `✓ En carpeta` / `⚠️ Sin Archivo`, `Borrador` / `⚠️ Sin Pedido` |
 | **3. Escaneo** | `Comprobantes › Cargar` | Triple cotejo de importes, destino `Empresa`, duplicados por referencia, pedido y registro manual | `⚠️ Importe`, `⚠️ No Empresa`, duplicado, cuadrado Pedido (V/A/N/R), punto Registrado (V/R) |
-| **4. Portal** | `Cargar` y `Ver` | Envío sin duplicar (lotes de 10) + importe auditado por la Empresa | Estado `P` → `E` → `V` (o `F`) |
+| **4. Portal** | `Cargar` y `Acreditados` | Envío sin duplicar (lotes de 10) + importe auditado por la Empresa | Estado `P` → `E` → `V` (o `F`) |
 | **5. Cta. Cte.** | `Comprobantes › Cuenta Corriente` | Pagos del Excel de Perla Negra contra nuestros comprobantes por campaña + fecha + monto | `Coincide` (verde), `Solo monto` (amarillo), `Sin comprobante` (rojo) |
 
 ### 11.7 Qué falta y qué conviene mejorar (Vista Operativa)

@@ -287,6 +287,7 @@ Remove-Item "C:\TGPN\comprobantes_v2\destinatarios_cache.json" -ErrorAction Sile
 * **Modal Ficha Completa en Cargar (`window.abrirFichaComprobante`)**: Muestra la metadata completa del archivo escaneado en `Comprobantes/app.js` y permite cambiar el destino vía `/api/actualizar-destinatario`.
 * **Vinculación en Registrar con OCR pendiente**: `GET /api/registros-manuales` permite vincular archivos de `comprobantes_carpeta` cuando `comprobantes_ocr.destino` es `'No identificado'`, `'No legible'` o `'Pendiente de sincronizar'`.
 * **Cuenta Corriente (`GET /api/cta-cte-perlanegra`)**: Nueva tabla `public.comprobantes_cta_cte_perlanegra` y vista `Comprobantes/cuenta_corriente.html` para conciliar el Excel de progreso de Perla Negra contra los comprobantes locales.
+* **Panel de Control (`GET /api/comprobantes/dashboard`)**: Nueva pantalla principal `Comprobantes/dashboard.html` con filtros multi-campaña/líder, cruce 1:1 con Cuenta Corriente, control *Empresa → Acreditados* (con `normalizePortalKey` sobre `path.basename` + prefijo ≥ 20 chars para nombres truncados) y gestión inline.
 
 ---
 

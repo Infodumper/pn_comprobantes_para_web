@@ -1,10 +1,36 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const PORT = process.env.PORT || 8086;
 const BASE_WEB_DIR = __dirname;
 const CONFIG_FILE = path.join(BASE_WEB_DIR, 'config.json');
+const API_MOD_PATH = path.join(BASE_WEB_DIR, 'api.js');
+const PARSERS_MOD_PATH = path.join(BASE_WEB_DIR, 'parsers.js');
+
+// Hot-reload inteligente por mtimeMs: evita re-parsear ~3.000 líneas de JS en cada request
+let cachedApi = null;
+let lastApiMtime = 0;
+let lastParsersMtime = 0;
+
+function getActiveApi() {
+  let apiMtime = 0;
+  let parsersMtime = 0;
+  try { apiMtime = fs.statSync(API_MOD_PATH).mtimeMs; } catch (_) {}
+  try { parsersMtime = fs.statSync(PARSERS_MOD_PATH).mtimeMs; } catch (_) {}
+
+  if (!cachedApi || apiMtime !== lastApiMtime || parsersMtime !== lastParsersMtime) {
+    if (parsersMtime !== lastParsersMtime) {
+      try { delete require.cache[require.resolve(PARSERS_MOD_PATH)]; } catch (_) {}
+      lastParsersMtime = parsersMtime;
+    }
+    try { delete require.cache[require.resolve(API_MOD_PATH)]; } catch (_) {}
+    cachedApi = require(API_MOD_PATH);
+    lastApiMtime = apiMtime;
+  }
+  return cachedApi;
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -41,14 +67,10 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // Delegar todas las rutas /api/* a api.js con recarga en caliente (igual que C:\TGPN\server.js)
+  // Delegar todas las rutas /api/* a api.js con hot-reload basado en mtimeMs
   if (pathname.startsWith('/api/') || pathname.startsWith('/comprobantes_v2/api/') || pathname.startsWith('/comprobantes_para_web/api/')) {
     try {
-      const apiModPath = path.join(BASE_WEB_DIR, 'api.js');
-      const parsersModPath = path.join(BASE_WEB_DIR, 'parsers.js');
-      delete require.cache[require.resolve(parsersModPath)];
-      delete require.cache[require.resolve(apiModPath)];
-      const activeApi = require(apiModPath);
+      const activeApi = getActiveApi();
       const handled = await activeApi.handleApiRequest(req, res, pathname, parsedUrl);
       if (handled) return;
     } catch (apiErr) {
@@ -79,9 +101,18 @@ const server = http.createServer(async (req, res) => {
   if (filePath.startsWith(BASE_WEB_DIR) && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    const isTextAsset = ext === '.html' || ext === '.js' || ext === '.mjs' || ext === '.css' || ext === '.json' || ext === '.svg';
     const headers = { 'Content-Type': contentType };
     if (ext === '.html' || ext === '.js' || ext === '.mjs' || ext === '.css') {
       headers['Cache-Control'] = 'no-cache';
+    } else if (ext === '.png' || ext === '.webp' || ext === '.jpg' || ext === '.jpeg' || ext === '.svg') {
+      headers['Cache-Control'] = 'public, max-age=3600';
+    }
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    const useGzip = isTextAsset && /\bgzip\b/i.test(acceptEnc);
+    if (useGzip) {
+      headers['Content-Encoding'] = 'gzip';
+      headers['Vary'] = 'Accept-Encoding';
     }
     res.writeHead(200, headers);
     const staticStream = fs.createReadStream(filePath);
@@ -89,7 +120,11 @@ const server = http.createServer(async (req, res) => {
       console.error(`Error leyendo estático ${filePath}:`, err.message);
       res.end();
     });
-    staticStream.pipe(res);
+    if (useGzip) {
+      staticStream.pipe(zlib.createGzip({ level: zlib.constants.Z_BEST_SPEED })).pipe(res);
+    } else {
+      staticStream.pipe(res);
+    }
   } else {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('404 Not Found');

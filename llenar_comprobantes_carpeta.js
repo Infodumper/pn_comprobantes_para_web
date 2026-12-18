@@ -372,6 +372,7 @@ async function llenarComprobantesCarpeta(targetCampana = '1126') {
         AND (
           LOWER(TRIM(COALESCE(o.destino, 'Empresa'))) = LOWER(TRIM(m2.destino))
           OR (LOWER(TRIM(m2.destino)) = 'empresa' AND (LOWER(COALESCE(o.destino, 'Empresa')) LIKE '%empresa%' OR LOWER(COALESCE(o.destino, '')) LIKE '%perla%'))
+          OR (LOWER(TRIM(m2.destino)) LIKE '%paola%' AND (LOWER(COALESCE(o.destino, '')) LIKE '%paola%' OR LOWER(COALESCE(o.destino, '')) LIKE '%est%vez%'))
         )
         AND (
           LOWER(TRIM(c.nombre)) = LOWER(TRIM(m2.nombre))

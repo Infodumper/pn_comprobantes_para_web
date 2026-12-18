@@ -778,7 +778,8 @@
             <label for="mr-destino">Destino</label>
             <select id="mr-destino">
               <option value="Empresa">Empresa</option>
-              <option value="Paola">Paola</option>
+              <option value="Paola (c)">Paola (c)</option>
+              <option value="Paola (e)">Paola (e)</option>
             </select>
           </div>
           <div class="modal-field modal-field--full">
@@ -1197,9 +1198,10 @@
         };
 
         tbody.innerHTML = rows.map(it => {
-          const trClass = !it.tieneCarpeta ? 'row-miss' : (it.esEmpresa && (!it.enVer || it.estadoCtaCte === 'falta') ? 'row-warn' : '');
+          const trClass = (!it.tieneCarpeta && !/\(e\)/i.test(it.destino)) ? 'row-miss' : (it.esEmpresa && (!it.enVer || it.estadoCtaCte === 'falta') ? 'row-warn' : '');
           const destCls = it.esEmpresa ? 'dest-select--emp' : 'dest-select--otro';
-          const destVal = it.esEmpresa ? 'Empresa' : 'Paola';
+          const destVal = it.esEmpresa ? 'Empresa' : (/\(e\)|efectivo/i.test(it.destino) ? 'Paola (e)' : 'Paola (c)');
+          const esEfectivo = destVal === 'Paola (e)';
           const acciones = [];
           if (!it.tieneManual) {
             acciones.push(`<button type="button" class="btn btn--primary btn--sm" data-act="reg" data-uid="${esc(it.uid)}">+ Registrar</button>`);
@@ -1207,10 +1209,13 @@
           if (it.urlPortal) {
             acciones.push(`<a href="${esc(it.urlPortal)}" target="_blank" rel="noopener" class="btn btn--ghost btn--sm" style="text-decoration:none;">Ticket ↗</a>`);
           }
-          const todoOk = it.tieneCarpeta && it.tieneManual && (!it.esEmpresa || (it.enSubidos && it.enVer && it.estadoCtaCte !== 'falta'));
+          const todoOk = (it.tieneCarpeta || esEfectivo) && it.tieneManual && (!it.esEmpresa || (it.enSubidos && it.enVer && it.estadoCtaCte !== 'falta'));
           const fallbackEstado = todoOk
             ? '<span class="flag flag--ok">✓ OK</span>'
             : '<span class="flag flag--warn">Pendiente</span>';
+          const badgeCarpeta = it.tieneCarpeta
+            ? badgeBool(true)
+            : (esEfectivo ? '<span class="flag flag--muted" title="Pago en efectivo (sin transferencia bancaria)">Efectivo</span>' : badgeBool(false));
           return `
             <tr class="${trClass}">
               <td><strong>${esc(it.campana)}</strong></td>
@@ -1220,11 +1225,12 @@
               <td>
                 <select class="dest-select ${destCls}" data-act="dest" data-uid="${esc(it.uid)}">
                   <option value="Empresa" ${destVal === 'Empresa' ? 'selected' : ''}>Empresa</option>
-                  <option value="Paola" ${destVal !== 'Empresa' ? 'selected' : ''}>Paola</option>
+                  <option value="Paola (c)" ${destVal === 'Paola (c)' ? 'selected' : ''}>Paola (c)</option>
+                  <option value="Paola (e)" ${destVal === 'Paola (e)' ? 'selected' : ''}>Paola (e)</option>
                 </select>
               </td>
               <td class="num"><strong>${esc(fmtMoney2.format(it.importe))}</strong></td>
-              <td class="ctr">${badgeBool(it.tieneCarpeta)}</td>
+              <td class="ctr">${badgeCarpeta}</td>
               <td class="ctr">${badgeBool(it.tieneManual)}</td>
               <td class="ctr">${it.esEmpresa ? badgeBool(it.enSubidos) : '<span class="flag flag--muted">N/A</span>'}</td>
               <td class="ctr">${it.esEmpresa ? badgeBool(it.enVer) : '<span class="flag flag--muted">N/A</span>'}</td>
@@ -1311,7 +1317,7 @@
         document.getElementById('mr-fecha').value = item.fecha || new Date().toISOString().split('T')[0];
         document.getElementById('mr-nombre').value = item.cliente || '';
         document.getElementById('mr-importe').value = item.importe || 0;
-        document.getElementById('mr-destino').value = item.esEmpresa ? 'Empresa' : 'Paola';
+        document.getElementById('mr-destino').value = item.esEmpresa ? 'Empresa' : (/\(e\)|efectivo/i.test(item.destino) ? 'Paola (e)' : 'Paola (c)');
         document.getElementById('mr-lider').value = item.lider || 'ESTEVEZ PAOLA';
         document.getElementById('mr-obs').value = '';
         document.getElementById('modal-reg').hidden = false;
@@ -1359,19 +1365,22 @@
           return;
         }
         try {
+          const headers = ['Campaña', 'Fecha', 'Líder', 'Cliente', 'Destino', 'Importe', 'Carpeta', 'Registrado', 'Subido', 'Acreditados', 'Cta Cte', 'Archivo'];
           const payload = {
             nombreArchivo: `Dashboard_Comprobantes_${new Date().toISOString().slice(0, 10)}.xlsx`,
-            hoja: 'Comprobantes',
-            headers: ['Campaña', 'Fecha', 'Líder', 'Cliente', 'Destino', 'Importe', 'Carpeta', 'Registrado', 'Subido', 'Acreditados', 'Cta Cte', 'Archivo'],
-            rows: rows.map(r => [
-              r.campana, r.fecha, r.lider, r.cliente, r.destino, r.importe,
-              r.tieneCarpeta ? 'SI' : 'NO',
-              r.tieneManual ? 'SI' : 'NO',
-              r.esEmpresa ? (r.enSubidos ? 'SI' : 'NO') : 'N/A',
-              r.esEmpresa ? (r.enVer ? 'SI' : 'NO') : 'N/A',
-              r.esEmpresa ? r.estadoCtaCte : 'N/A',
-              r.archivo
-            ])
+            nombreHoja: 'Comprobantes',
+            filas: [
+              headers,
+              ...rows.map(r => [
+                r.campana, r.fecha, r.lider, r.cliente, r.destino, r.importe,
+                r.tieneCarpeta ? 'SI' : 'NO',
+                r.tieneManual ? 'SI' : 'NO',
+                r.esEmpresa ? (r.enSubidos ? 'SI' : 'NO') : 'N/A',
+                r.esEmpresa ? (r.enVer ? 'SI' : 'NO') : 'N/A',
+                r.esEmpresa ? r.estadoCtaCte : 'N/A',
+                r.archivo
+              ])
+            ]
           };
           const res = await fetch(`${apiBase}/api/exportar-xlsx`, {
             method: 'POST',
