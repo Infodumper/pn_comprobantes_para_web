@@ -35,10 +35,14 @@ import {
   fetchVerificarCliente,
   fetchCampanas,
   fetchEscanearCampana,
+  fetchUltimoEscaneo,
   fetchGenerarExcel,
   postActualizarDestinatario,
   postSubirComprobante
-} from "./js/api-client.js?v=20261201_02";
+} from "./js/api-client.js?v=20261219_01";
+
+const STORAGE_KEY_CARGAR_CAMPANA = "comprobantes_v2_cargar_campana";
+const STORAGE_KEY_CARGAR_CACHE = "comprobantes_v2_cargar_cache";
 
 import { setupManualModule } from "./js/manual-module.js?v=20261201_02";
 
@@ -895,8 +899,18 @@ function setupLoginModal() {
   }
 }
 
+function obtenerNombreUsuarioActivo() {
+  try {
+    const portalUser = (localStorage.getItem("pnca_usuario_conectado") || "").trim();
+    if (portalUser) return portalUser;
+    const gestionObj = JSON.parse(localStorage.getItem("pnca_gestion_user") || "null");
+    if (gestionObj && gestionObj.nombre_completo) return String(gestionObj.nombre_completo).trim();
+  } catch (_) {}
+  return localStorage.getItem("comprobantes_v2_user") || state.usuarioSubida.nombre || "Paola Estévez";
+}
+
 function renderUsuarioSubida() {
-  const nombre = localStorage.getItem("comprobantes_v2_user") || state.usuarioSubida.nombreWeb || state.usuarioSubida.nombre || "Paola Estévez";
+  const nombre = obtenerNombreUsuarioActivo();
 
   if (dom.navUserNombre) dom.navUserNombre.textContent = nombre;
   if (dom.navUserDniVal) dom.navUserDniVal.textContent = "";
@@ -909,7 +923,47 @@ function renderUsuarioSubida() {
   if (dom.resumenUsuarioDni) dom.resumenUsuarioDni.textContent = "";
 }
 
+function guardarCacheEscaneoCampana(data) {
+  if (!data || !data.campana || !Array.isArray(data.archivos)) return;
+  try {
+    localStorage.setItem(STORAGE_KEY_CARGAR_CAMPANA, String(data.campana));
+    localStorage.setItem(
+      STORAGE_KEY_CARGAR_CACHE,
+      JSON.stringify({
+        campana: String(data.campana),
+        savedAt: Date.now(),
+        data
+      })
+    );
+  } catch (err) {
+    console.warn("No se pudo guardar el caché del escaneo en localStorage:", err);
+  }
+}
+
+function restaurarUltimoEscaneoLocal() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_CARGAR_CACHE);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.data || !parsed.data.ok || !Array.isArray(parsed.data.archivos)) {
+      return false;
+    }
+    state.campanaActual = String(parsed.campana || parsed.data.campana || "");
+    state.campanaData = parsed.data;
+    state.loteActual = 1;
+    renderResumenCampana(parsed.data);
+    seleccionarSiguientes10Pendientes();
+    return true;
+  } catch (err) {
+    console.warn("No se pudo restaurar el último escaneo desde localStorage:", err);
+    return false;
+  }
+}
+
 function setupCampanaModule() {
+  // Restaurar inmediatamente el último escaneo guardado para evitar pantalla vacía
+  restaurarUltimoEscaneoLocal();
+
   // Cargar usuario configurado en .env y campañas disponibles en Google Drive al inicio
   cargarConfiguracionUsuario();
   cargarCampanasDisponibles();
@@ -1417,6 +1471,7 @@ async function toggleDestinatarioManual(nombreArchivo, nuevoDest) {
       renderLotesPills();
       renderTablaArchivosCampana();
       actualizarEstadoBotonSubir();
+      guardarCacheEscaneoCampana(state.campanaData);
     }
   } catch (err) {
     console.error("Error al actualizar destinatario:", err);
@@ -1460,8 +1515,12 @@ async function cargarCampanasDisponibles() {
           })
         ].join("");
 
-        // Seleccionar por defecto la primera (la más reciente)
-        if (data.campanas.length > 0) {
+        // Priorizar campaña restaurada/guardada; si no existe, seleccionar la más reciente
+        const savedCampana = state.campanaActual || localStorage.getItem(STORAGE_KEY_CARGAR_CAMPANA);
+        const tieneGuardada = savedCampana && Array.from(dom.inputCampanaCode.options).some(o => o.value === savedCampana);
+        if (tieneGuardada) {
+          dom.inputCampanaCode.value = savedCampana;
+        } else if (data.campanas.length > 0) {
           dom.inputCampanaCode.value = data.campanas[0].codigo;
         }
       }
@@ -1473,17 +1532,37 @@ async function cargarCampanasDisponibles() {
       if (data.basePath && dom.driveBasePathDisplay) {
         dom.driveBasePathDisplay.textContent = `📁 Drive: ${data.basePath}`;
       }
+
+      // Si no había caché local restaurado, intentar recuperar el último escaneo persistido en el servidor
+      if (!state.campanaData) {
+        let restauradoServidor = false;
+        try {
+          const srv = await fetchUltimoEscaneo();
+          if (srv && srv.ok && srv.data && srv.data.ok && Array.isArray(srv.data.archivos)) {
+            state.campanaActual = String(srv.campana || srv.data.campana || "");
+            state.campanaData = srv.data;
+            state.loteActual = 1;
+            if (dom.inputCampanaCode && state.campanaActual && Array.from(dom.inputCampanaCode.options).some(o => o.value === state.campanaActual)) {
+              dom.inputCampanaCode.value = state.campanaActual;
+            }
+            renderResumenCampana(srv.data);
+            seleccionarSiguientes10Pendientes();
+            restauradoServidor = true;
+          }
+        } catch (errSrv) {
+          console.warn("No se pudo leer último escaneo del servidor:", errSrv);
+        }
+
+        if (!restauradoServidor && dom.inputCampanaCode && dom.inputCampanaCode.value) {
+          ejecutarEscaneoCampana();
+        }
+      }
     } else {
       if (dom.inputCampanaCode) {
         dom.inputCampanaCode.innerHTML = `<option value="">No se detectaron carpetas de campaña en Drive</option>`;
       }
       if (dom.campanasTagsList) {
         dom.campanasTagsList.innerHTML = `<span style="font-size:0.8rem; color:var(--gris-medio);">No se detectaron carpetas de campaña en ${data.basePath || "Drive"}.</span>`;
-      }
-      const savedCampana = localStorage.getItem("comprobantes_v2_cargar_campana");
-      if (savedCampana && dom.inputCampanaCode && Array.from(dom.inputCampanaCode.options).some(o => o.value === savedCampana)) {
-        dom.inputCampanaCode.value = savedCampana;
-        ejecutarEscaneoCampana();
       }
     }
   } catch (err) {
@@ -1527,7 +1606,6 @@ async function ejecutarEscaneoCampana() {
   dom.btnEscanearCampana.classList.add("is-loading");
   dom.btnEscanearCampana.disabled = true;
   ocultarAlertaCampana();
-  dom.contenedorResultadoCampana.hidden = true;
 
   try {
     const data = await fetchEscanearCampana(cleanCode);
@@ -1538,7 +1616,7 @@ async function ejecutarEscaneoCampana() {
     }
 
     state.campanaActual = cleanCode;
-    localStorage.setItem("comprobantes_v2_cargar_campana", cleanCode);
+    localStorage.setItem(STORAGE_KEY_CARGAR_CAMPANA, cleanCode);
     state.campanaData = data;
     state.loteActual = 1;
 
@@ -1585,8 +1663,10 @@ function renderResumenCampana(data) {
   const carpetaCorta = String(data.carpeta || "").replace(/\.shortcut-targets-by-id[\\/][^\\/]+/i, "Google-Drive");
   dom.resumenCampanaCarpeta.textContent = `Carpeta: ${carpetaCorta}`;
 
-  if (dom.resumenUsuarioNombre) dom.resumenUsuarioNombre.textContent = localStorage.getItem("comprobantes_v2_user") || state.usuarioSubida.nombre || "Paola Estévez";
+  if (dom.resumenUsuarioNombre) dom.resumenUsuarioNombre.textContent = obtenerNombreUsuarioActivo();
   if (dom.resumenUsuarioDni) dom.resumenUsuarioDni.textContent = "";
+
+  guardarCacheEscaneoCampana(data);
 
   dom.statCampanaTotal.textContent = data.totalArchivos;
   dom.statCampanaSubidos.textContent = data.totalSubidos;

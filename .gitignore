@@ -11,6 +11,7 @@ Excels/
 ocr_full_cache.json
 destinatarios_cache.json
 registro_subidos.json
+ultimo_escaneo.json
 
 # Sistema y logs
 *.log

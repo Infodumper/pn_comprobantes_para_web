@@ -223,6 +223,9 @@ async function adjuntarSenasAPedidos(db, pedidos) {
 const ENTREGA_PEDIDOS_DIR = 'C:\\PerlaNegra\\11 NACHO ADMINISTRATIVO\\02 Entrega de pedidos';
 const REPORTES_EMPRESA_DIR = 'C:\\PerlaNegra\\11 NACHO ADMINISTRATIVO\\03 Reportes\\Minipedido';
 const INCORPORACIONES_DIR = 'G:\\.shortcut-targets-by-id\\1TCwvDPYSvp6HJ_dn2uIPsV0AOxMGJPTA\\271026 Perla Negra\\11 NACHO ADMINISTRATIVO\\03 Reportes\\Incorporaciones';
+const FACTURAS_DIR = 'G:\\.shortcut-targets-by-id\\1TCwvDPYSvp6HJ_dn2uIPsV0AOxMGJPTA\\271026 Perla Negra\\PEDIDOS';
+const ENVIOS_DRIVE_DIR_ROOT = 'G:\\.shortcut-targets-by-id\\1TCwvDPYSvp6HJ_dn2uIPsV0AOxMGJPTA\\271026 Perla Negra\\05 ENVÍOS';
+const MINIPEDIDO_RPA_DIR = 'C:\\TGPN\\minipedido';
 
 function parsearFechaDDMMYYYY(val) {
   const s = String(val ?? '').trim();
@@ -1575,7 +1578,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       }
     }
 
-    sendJson(200, {
+    const payloadEscaneo = {
       ok: true,
       campana,
       carpeta: campaignFolder,
@@ -1584,7 +1587,46 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       totalPendientes,
       totalDuplicados,
       archivos: listado
-    });
+    };
+
+    try {
+      fs.writeFileSync(
+        path.join(__dirname, 'ultimo_escaneo.json'),
+        JSON.stringify({
+          campana,
+          savedAt: new Date().toISOString(),
+          data: payloadEscaneo
+        }),
+        'utf8'
+      );
+    } catch (errCacheWrite) {
+      console.warn('No se pudo guardar ultimo_escaneo.json:', errCacheWrite.message);
+    }
+
+    sendJson(200, payloadEscaneo);
+    return true;
+  }
+
+  // GET /api/ultimo-escaneo (devuelve el último escaneo persistido en disco)
+  if (apiPath === '/api/ultimo-escaneo' && req.method === 'GET') {
+    const cacheFile = path.join(__dirname, 'ultimo_escaneo.json');
+    try {
+      if (fs.existsSync(cacheFile)) {
+        const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+        if (parsed && parsed.data && parsed.data.ok) {
+          sendJson(200, {
+            ok: true,
+            campana: parsed.campana || parsed.data.campana || '',
+            savedAt: parsed.savedAt || null,
+            data: parsed.data
+          });
+          return true;
+        }
+      }
+    } catch (errCacheRead) {
+      console.warn('Error leyendo ultimo_escaneo.json:', errCacheRead.message);
+    }
+    sendJson(200, { ok: true, campana: null, savedAt: null, data: null });
     return true;
   }
 
@@ -3055,111 +3097,6 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     return true;
   }
 
-  // GET /api/clientes-completa/filtros
-  if (apiPath === '/api/clientes-completa/filtros' && req.method === 'GET') {
-    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
-    try {
-      const [resProv, resNiv] = await Promise.all([
-        db.query("SELECT DISTINCT provincia FROM public.clientes_completa WHERE provincia IS NOT NULL AND provincia <> '' ORDER BY provincia ASC"),
-        db.query("SELECT DISTINCT nivel FROM public.clientes_completa WHERE nivel IS NOT NULL AND nivel <> '' ORDER BY nivel ASC")
-      ]);
-      sendJson(200, {
-        ok: true,
-        provincias: resProv.rows.map(r => r.provincia),
-        niveles: resNiv.rows.map(r => r.nivel)
-      });
-    } catch (err) {
-      sendJson(500, { ok: false, error: err.message });
-    }
-    return true;
-  }
-
-  // GET /api/clientes-completa (paginado + filtros + orden)
-  if (apiPath === '/api/clientes-completa' && req.method === 'GET') {
-    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
-    try {
-      const page = Math.max(1, parseInt(parsedUrl.searchParams.get('page') || '1', 10) || 1);
-      const limit = Math.min(500, Math.max(10, parseInt(parsedUrl.searchParams.get('limit') || '100', 10) || 100));
-      const offset = (page - 1) * limit;
-      const q = (parsedUrl.searchParams.get('q') || '').trim();
-      const provincia = (parsedUrl.searchParams.get('provincia') || '').trim();
-      const nivel = (parsedUrl.searchParams.get('nivel') || '').trim();
-      const sortRaw = (parsedUrl.searchParams.get('sort') || 'nro_vendedor').trim();
-      const dir = (parsedUrl.searchParams.get('dir') || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
-
-      const ALLOWED_SORTS = new Set([
-        'nro_vendedor', 'tipo_doc', 'nro_doc', 'apellido', 'nombre', 'sexo',
-        'telefono', 'email', 'direccion', 'localidad', 'provincia', 'nivel',
-        'nro_lider', 'nombre_lider', 'nro_distribuidor', 'nombre_distribuidor',
-        'nro_gerente', 'nombre_gerente', 'campana_ingreso', 'fecha_ingreso',
-        'fecha_nacimiento', 'talle_premio'
-      ]);
-      const sortCol = ALLOWED_SORTS.has(sortRaw) ? sortRaw : 'nro_vendedor';
-
-      const whereParts = [];
-      const params = [];
-
-      if (provincia) {
-        params.push(provincia);
-        whereParts.push(`provincia = $${params.length}`);
-      }
-      if (nivel) {
-        params.push(nivel);
-        whereParts.push(`nivel = $${params.length}`);
-      }
-      if (q) {
-        params.push(`%${q}%`);
-        const pIdx = params.length;
-        whereParts.push(`(
-          CAST(nro_vendedor AS TEXT) ILIKE $${pIdx}
-          OR COALESCE(nro_doc, '') ILIKE $${pIdx}
-          OR COALESCE(apellido, '') ILIKE $${pIdx}
-          OR COALESCE(nombre, '') ILIKE $${pIdx}
-          OR (COALESCE(apellido, '') || ' ' || COALESCE(nombre, '')) ILIKE $${pIdx}
-          OR COALESCE(telefono, '') ILIKE $${pIdx}
-          OR COALESCE(email, '') ILIKE $${pIdx}
-          OR COALESCE(localidad, '') ILIKE $${pIdx}
-          OR COALESCE(nombre_lider, '') ILIKE $${pIdx}
-          OR COALESCE(nombre_distribuidor, '') ILIKE $${pIdx}
-          OR COALESCE(nombre_gerente, '') ILIKE $${pIdx}
-        )`);
-      }
-
-      const whereSql = whereParts.length ? 'WHERE ' + whereParts.join(' AND ') : '';
-
-      const countRes = await db.query(`SELECT COUNT(*) AS total FROM public.clientes_completa ${whereSql}`, params);
-      const total = parseInt(countRes.rows[0].total, 10) || 0;
-
-      const dataParams = params.concat([limit, offset]);
-      const dataRes = await db.query(
-        `SELECT id, nro_vendedor, tipo_doc, nro_doc, apellido, nombre, sexo,
-                telefono, email, direccion, localidad, provincia, nivel,
-                nro_lider, nombre_lider, nro_distribuidor, nombre_distribuidor,
-                nro_gerente, nombre_gerente, campana_ingreso,
-                TO_CHAR(fecha_ingreso, 'DD/MM/YYYY') AS fecha_ingreso,
-                TO_CHAR(fecha_nacimiento, 'DD/MM/YYYY') AS fecha_nacimiento,
-                talle_premio
-         FROM public.clientes_completa
-         ${whereSql}
-         ORDER BY ${sortCol} ${dir} NULLS LAST, id ASC
-         LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
-        dataParams
-      );
-
-      sendJson(200, {
-        ok: true,
-        total,
-        page,
-        limit,
-        totalPages: Math.max(1, Math.ceil(total / limit)),
-        rows: dataRes.rows
-      });
-    } catch (err) {
-      sendJson(500, { ok: false, error: err.message });
-    }
-    return true;
-  }
-
   // GET /api/pedidos/ver-1126 (compatibilidad)
   if (apiPath === '/api/pedidos/ver-1126' && req.method === 'GET') {
     try {
@@ -3218,20 +3155,30 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     if (db) {
       try {
         const q = (parsedUrl.searchParams.get('q') || '').trim();
+        const lateralUltSql = `
+             LEFT JOIN LATERAL (
+               SELECT u.nombre_lider AS ultimo_lider, u.campana AS ultima_campana
+               FROM (
+                 SELECT p.nombre_lider, p.campana, p.id_pedido AS ord_id
+                 FROM pedidos.pedidos p
+                 WHERE p.nro_cliente = c.nro_cliente
+                   AND p.estado = 'activo'
+                 UNION ALL
+                 SELECT pn.nombre_lider, pn.campana, pn.id_pedido_pn AS ord_id
+                 FROM pedidos.pedidos_pn pn
+                 WHERE pn.nro_cliente = c.nro_cliente
+                   AND pn.estado = 'activo'
+               ) u
+               ORDER BY RIGHT(u.campana, 2) DESC, LEFT(u.campana, 2) DESC, u.ord_id DESC
+               LIMIT 1
+             ) ult ON true`;
         let rows;
         if (q) {
           const resDb = await db.query(
             `SELECT c.id, c.nro_cliente, c.nombre, c.telefono, c.dni, c.observaciones,
                     ult.ultimo_lider, ult.ultima_campana
              FROM clientes c
-             LEFT JOIN LATERAL (
-               SELECT p.nombre_lider AS ultimo_lider, p.campana AS ultima_campana
-               FROM pedidos.pedidos p
-               WHERE p.nro_cliente = c.nro_cliente
-                 AND p.estado = 'activo'
-               ORDER BY RIGHT(p.campana, 2) DESC, LEFT(p.campana, 2) DESC, p.id_pedido DESC
-               LIMIT 1
-             ) ult ON true
+             ${lateralUltSql}
              WHERE c.nombre ILIKE $1 OR c.dni ILIKE $1 OR CAST(c.nro_cliente AS TEXT) ILIKE $1
              ORDER BY CASE WHEN c.nombre ILIKE $2 THEN 1 ELSE 2 END, c.nombre ASC
              LIMIT 50`,
@@ -3243,18 +3190,58 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             `SELECT c.id, c.nro_cliente, c.nombre, c.telefono, c.dni, c.observaciones,
                     ult.ultimo_lider, ult.ultima_campana
              FROM clientes c
-             LEFT JOIN LATERAL (
-               SELECT p.nombre_lider AS ultimo_lider, p.campana AS ultima_campana
-               FROM pedidos.pedidos p
-               WHERE p.nro_cliente = c.nro_cliente
-                 AND p.estado = 'activo'
-               ORDER BY RIGHT(p.campana, 2) DESC, LEFT(p.campana, 2) DESC, p.id_pedido DESC
-               LIMIT 1
-             ) ult ON true
+             ${lateralUltSql}
              ORDER BY c.nombre ASC`
           );
           rows = resDb.rows;
         }
+
+        // Complementar con los Excels *Gerencia_Original*.xlsx (Minipedido) más recientes
+        try {
+          const archivosMP = listarArchivosGerenciaOriginal();
+          if (archivosMP.length > 0) {
+            const topMP = archivosMP.slice(0, 3);
+            const cacheKey = topMP.map(a => `${a.fullPath}:${fs.existsSync(a.fullPath) ? fs.statSync(a.fullPath).mtimeMs : 0}`).join('|');
+            if (!global.__pncaMpUltCampCache || global.__pncaMpUltCampCache.key !== cacheKey) {
+              const byNro = new Map();
+              const byNombre = new Map();
+              for (const arch of topMP) {
+                if (!fs.existsSync(arch.fullPath)) continue;
+                try {
+                  const { pedidos: peds } = parsearGerenciaOriginal(arch.fullPath, arch.campana);
+                  for (const p of peds) {
+                    const camp = normalizarCampanaEntrega(arch.campana);
+                    if (!camp) continue;
+                    const info = { campana: camp, lider: (p.lider || '').trim() };
+                    const nroStr = String(p.nro_cliente || '').trim();
+                    if (nroStr) {
+                      const prev = byNro.get(nroStr);
+                      if (!prev || compareCampanasNnAA(camp, prev.campana) < 0) byNro.set(nroStr, info);
+                    }
+                    const nomKey = String(p.cliente || '').trim().toUpperCase();
+                    if (nomKey) {
+                      const prev = byNombre.get(nomKey);
+                      if (!prev || compareCampanasNnAA(camp, prev.campana) < 0) byNombre.set(nomKey, info);
+                    }
+                  }
+                } catch (_) {}
+              }
+              global.__pncaMpUltCampCache = { key: cacheKey, byNro, byNombre };
+            }
+            const { byNro, byNombre } = global.__pncaMpUltCampCache;
+            for (const row of rows) {
+              const mpInfo = (row.nro_cliente != null ? byNro.get(String(row.nro_cliente)) : null)
+                || byNombre.get(String(row.nombre || '').trim().toUpperCase());
+              if (mpInfo && (!row.ultima_campana || compareCampanasNnAA(mpInfo.campana, row.ultima_campana) < 0)) {
+                row.ultima_campana = mpInfo.campana;
+                if (mpInfo.lider) row.ultimo_lider = mpInfo.lider;
+              }
+            }
+          }
+        } catch (errMpUlt) {
+          console.warn('Aviso complementando última campaña desde Minipedido:', errMpUlt.message);
+        }
+
         sendJson(200, { ok: true, clientes: rows, total: rows.length });
         return true;
       } catch (err) {
@@ -4810,6 +4797,996 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       });
     } catch (err) {
       console.error('Error en GET /api/comprobantes/dashboard:', err);
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // =========================================================================
+  // GESTIÓN › RUTAS (solo Admin): inventario de carpetas raíz por módulo
+  // =========================================================================
+  if (apiPath === '/api/gestion/rutas' && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const userId = req.headers['x-user-id'];
+      if (!userId || !/^\d+$/.test(String(userId).trim())) {
+        sendJson(403, { ok: false, error: 'Acceso restringido solo a administradores' });
+        return true;
+      }
+      const uRes = await db.query(
+        'SELECT rol, activo FROM gestion.usuarios WHERE id = $1',
+        [parseInt(String(userId).trim(), 10)]
+      );
+      const uRow = uRes.rows[0];
+      const rol = String(uRow?.rol || '').toLowerCase();
+      if (!uRow || rol !== 'admin' || uRow.activo === false) {
+        sendJson(403, { ok: false, error: 'Acceso restringido solo a administradores' });
+        return true;
+      }
+
+      const cfg = getConfig();
+      const describirRuta = (modulo, nombre, descripcion, ruta, origen) => {
+        let existe = false;
+        let items = null;
+        try {
+          if (ruta && fs.existsSync(ruta)) {
+            existe = true;
+            if (fs.statSync(ruta).isDirectory()) {
+              items = fs.readdirSync(ruta).length;
+            }
+          }
+        } catch (_) {}
+        return { modulo, nombre, descripcion, ruta: ruta || '', origen, existe, items };
+      };
+
+      const rutas = [
+        describirRuta(
+          'Comprobantes',
+          'Pagos / Comprobantes (02 PAGOS)',
+          'Carpeta raíz de campañas con comprobantes de pago en Google Drive.',
+          cfg.driveBasePath,
+          '.env / config.json (DRIVE_BASE_PATH)'
+        ),
+        describirRuta(
+          'Pedidos',
+          'Facturas (PEDIDOS)',
+          'Carpeta raíz de facturas por campaña (ej. PEDIDOS\\1226).',
+          FACTURAS_DIR,
+          'Comprobantes/api.js (FACTURAS_DIR)'
+        ),
+        describirRuta(
+          'Pedidos',
+          'Minipedido · Entregas (02 Entrega de pedidos)',
+          'Archivos *Gerencia_Original*.xlsx utilizados en Pedidos › Ver › Minipedido.',
+          ENTREGA_PEDIDOS_DIR,
+          'Comprobantes/api.js (ENTREGA_PEDIDOS_DIR)'
+        ),
+        describirRuta(
+          'Pedidos',
+          'Empresa · Reportes (03 Reportes\\Minipedido)',
+          'Reportes de empresa por campaña para importar a pedidos.pedidos_pn.',
+          REPORTES_EMPRESA_DIR,
+          'Comprobantes/api.js (REPORTES_EMPRESA_DIR)'
+        ),
+        describirRuta(
+          'Pedidos',
+          'Automatización MiniPedido (:8000)',
+          'Servicio RPA FastAPI + pywinauto que opera PedidosNET.exe.',
+          MINIPEDIDO_RPA_DIR,
+          'C:\\TGPN\\iniciar_servidor_tgpn.vbs'
+        ),
+        describirRuta(
+          'Personas',
+          'Incorporaciones (03 Reportes\\Incorporaciones)',
+          'Listados generales de incorporaciones por campaña.',
+          INCORPORACIONES_DIR,
+          'Comprobantes/api.js (INCORPORACIONES_DIR)'
+        ),
+        describirRuta(
+          'Logística',
+          'Envíos y Etiquetas (05 ENVÍOS)',
+          'Etiquetas PDF e imágenes de envíos de Correo Argentino por campaña.',
+          ENVIOS_DRIVE_DIR_ROOT,
+          'Comprobantes/api.js (ENVIOS_DRIVE_DIR)'
+        )
+      ];
+
+      sendJson(200, { ok: true, rutas });
+    } catch (err) {
+      console.error('Error en GET /api/gestion/rutas:', err);
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // =========================================================================
+  // PERSONAS › HISTORIAL (búsqueda unificada, historial por campaña y preview envíos)
+  // =========================================================================
+  const ENVIOS_DRIVE_DIR = ENVIOS_DRIVE_DIR_ROOT;
+
+  function resolverArchivoEnRaiz(rootDir, campana, archivo) {
+    if (!archivo || !rootDir || !fs.existsSync(rootDir)) return null;
+    const safeRel = path.normalize(String(archivo)).replace(/^(\.\.[/\\])+/, '');
+    const campNorm = normalizarCampanaEntrega(campana || '');
+
+    const candidates = [];
+    candidates.push(path.join(rootDir, safeRel));
+    if (campNorm) {
+      candidates.push(path.join(rootDir, campNorm, path.basename(safeRel)));
+      candidates.push(path.join(rootDir, 'C' + campNorm, path.basename(safeRel)));
+      candidates.push(path.join(rootDir, 'c' + campNorm, path.basename(safeRel)));
+    }
+    candidates.push(path.join(rootDir, path.basename(safeRel)));
+
+    const rootResolved = path.resolve(rootDir).toLowerCase();
+    for (const cand of candidates) {
+      const resolved = path.resolve(cand);
+      if (!resolved.toLowerCase().startsWith(rootResolved)) continue;
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+        return resolved;
+      }
+    }
+    return null;
+  }
+
+  function resolverArchivoEnvio(campana, archivo) {
+    return resolverArchivoEnRaiz(ENVIOS_DRIVE_DIR, campana, archivo);
+  }
+
+  function resolverArchivoFactura(campana, archivo) {
+    return resolverArchivoEnRaiz(FACTURAS_DIR, campana, archivo);
+  }
+
+  // =========================================================================
+  // FACTURAS (pedidos.historial_facturas): listar, escanear OCR y editar
+  // =========================================================================
+  if (apiPath === '/api/facturas' && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const campana = (parsedUrl.searchParams.get('campana') || '').trim().toUpperCase().replace(/^C/, '');
+      const nroCli = (parsedUrl.searchParams.get('nro_cliente') || '').trim();
+      const q = (parsedUrl.searchParams.get('q') || '').trim();
+
+      const conds = ["estado = 'activo'"];
+      const params = [];
+      if (campana) {
+        params.push(campana);
+        conds.push(`campana = $${params.length}`);
+      }
+      if (nroCli && /^\d+$/.test(nroCli)) {
+        params.push(parseInt(nroCli, 10));
+        conds.push(`nro_cliente = $${params.length}`);
+      }
+      if (q) {
+        params.push(`%${q}%`);
+        conds.push(`(cliente ILIKE $${params.length} OR nro_pedido ILIKE $${params.length} OR CAST(nro_cliente AS TEXT) ILIKE $${params.length} OR nombre_archivo ILIKE $${params.length})`);
+      }
+
+      const resDb = await db.query(
+        `SELECT id_factura, campana, archivo, nombre_archivo, es_pdf,
+                nro_pedido, nro_cliente, cliente, dni, lider,
+                fecha_pedido, provincia, unidades_pedidas, unidades_entregadas,
+                subtotal_semijoyas, voucher_incorp, total_pvp, ganancia_pct,
+                ganancia_monto, total_a_pagar, items_json, observaciones,
+                created_at, updated_at
+         FROM pedidos.historial_facturas
+         WHERE ${conds.join(' AND ')}
+         ORDER BY RIGHT(campana, 2) DESC, LEFT(campana, 2) DESC, cliente ASC`,
+        params
+      );
+      const facturas = resDb.rows.map(r => ({
+        ...r,
+        preview_url: `/api/personas/factura-preview?campana=${encodeURIComponent(r.campana)}&archivo=${encodeURIComponent(r.archivo)}`
+      }));
+      sendJson(200, { ok: true, facturas, total: facturas.length });
+    } catch (err) {
+      console.error('Error en GET /api/facturas:', err);
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  if (apiPath === '/api/facturas/escanear' && req.method === 'POST') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const body = await getJsonBody(req);
+      const { escanearEImportarFacturas } = require('./facturas_parser.js');
+      const result = await escanearEImportarFacturas(db, FACTURAS_DIR, body?.campana || '');
+      sendJson(result.ok ? 200 : 400, result);
+    } catch (err) {
+      console.error('Error en POST /api/facturas/escanear:', err);
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  const mPutFactura = apiPath.match(/^\/api\/facturas\/(\d+)$/);
+  if (mPutFactura && req.method === 'PUT') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const idFactura = parseInt(mPutFactura[1], 10);
+      const body = await getJsonBody(req);
+      const toNum = (v) => (v === '' || v === null || v === undefined ? null : (isNaN(Number(v)) ? null : Number(v)));
+      const toInt = (v) => (v === '' || v === null || v === undefined ? null : (isNaN(parseInt(v, 10)) ? null : parseInt(v, 10)));
+      const toStr = (v) => (v === null || v === undefined ? null : (String(v).trim() || null));
+
+      const resUp = await db.query(
+        `UPDATE pedidos.historial_facturas SET
+           campana = COALESCE($1, campana),
+           nro_pedido = $2,
+           nro_cliente = $3,
+           cliente = COALESCE($4, cliente),
+           dni = $5,
+           lider = $6,
+           fecha_pedido = $7,
+           provincia = $8,
+           unidades_pedidas = $9,
+           unidades_entregadas = $10,
+           subtotal_semijoyas = $11,
+           voucher_incorp = $12,
+           total_pvp = $13,
+           ganancia_pct = $14,
+           ganancia_monto = $15,
+           total_a_pagar = $16,
+           observaciones = $17,
+           updated_at = NOW()
+         WHERE id_factura = $18
+         RETURNING id_factura, campana, archivo, nombre_archivo, es_pdf,
+                   nro_pedido, nro_cliente, cliente, dni, lider,
+                   fecha_pedido, provincia, unidades_pedidas, unidades_entregadas,
+                   subtotal_semijoyas, voucher_incorp, total_pvp, ganancia_pct,
+                   ganancia_monto, total_a_pagar, items_json, observaciones, updated_at`,
+        [
+          toStr(body.campana),
+          toStr(body.nro_pedido),
+          toInt(body.nro_cliente),
+          toStr(body.cliente) ? String(body.cliente).trim().toUpperCase() : null,
+          toStr(body.dni),
+          toStr(body.lider) ? String(body.lider).trim().toUpperCase() : null,
+          toStr(body.fecha_pedido),
+          toStr(body.provincia) ? String(body.provincia).trim().toUpperCase() : null,
+          toInt(body.unidades_pedidas),
+          toInt(body.unidades_entregadas),
+          toNum(body.subtotal_semijoyas),
+          toNum(body.voucher_incorp),
+          toNum(body.total_pvp),
+          toNum(body.ganancia_pct),
+          toNum(body.ganancia_monto),
+          toNum(body.total_a_pagar),
+          toStr(body.observaciones),
+          idFactura
+        ]
+      );
+      if (!resUp.rows.length) {
+        sendJson(404, { ok: false, error: 'Factura no encontrada' });
+        return true;
+      }
+      const row = resUp.rows[0];
+      sendJson(200, {
+        ok: true,
+        factura: {
+          ...row,
+          preview_url: `/api/personas/factura-preview?campana=${encodeURIComponent(row.campana)}&archivo=${encodeURIComponent(row.archivo)}`
+        }
+      });
+    } catch (err) {
+      console.error('Error en PUT /api/facturas/:id:', err);
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // GET /api/personas/factura-preview?campana=1226&archivo=...
+  if (apiPath === '/api/personas/factura-preview' && req.method === 'GET') {
+    const campana = (parsedUrl.searchParams.get('campana') || '').trim();
+    const archivo = (parsedUrl.searchParams.get('archivo') || '').trim();
+    if (!archivo) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Falta parámetro archivo');
+      return true;
+    }
+    const fullPath = resolverArchivoFactura(campana, archivo);
+    if (!fullPath) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Archivo de factura no encontrado');
+      return true;
+    }
+    const st = fs.statSync(fullPath);
+    const etag = `W/"${st.size}-${Math.floor(st.mtimeMs)}"`;
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, {
+        'ETag': etag,
+        'Cache-Control': 'public, max-age=3600',
+        'Access-Control-Allow-Origin': '*'
+      });
+      res.end();
+      return true;
+    }
+    const ext = path.extname(fullPath).toLowerCase();
+    const contentType = ext === '.pdf'
+      ? 'application/pdf'
+      : (ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg'));
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'ETag': etag,
+      'Cache-Control': 'public, max-age=3600',
+      'Access-Control-Allow-Origin': '*'
+    });
+    const stream = fs.createReadStream(fullPath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end();
+    });
+    stream.pipe(res);
+    return true;
+  }
+
+  // GET /api/logistica/envio-preview?campana=1126&archivo=...
+  if (apiPath === '/api/logistica/envio-preview' && req.method === 'GET') {
+    const campana = (parsedUrl.searchParams.get('campana') || '').trim();
+    const archivo = (parsedUrl.searchParams.get('archivo') || '').trim();
+    if (!archivo) {
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Falta parámetro archivo');
+      return true;
+    }
+    const fullPath = resolverArchivoEnvio(campana, archivo);
+    if (!fullPath) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Archivo de envío no encontrado');
+      return true;
+    }
+    const st = fs.statSync(fullPath);
+    const etag = `W/"${st.size}-${Math.floor(st.mtimeMs)}"`;
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, {
+        'ETag': etag,
+        'Cache-Control': 'public, max-age=3600',
+        'Access-Control-Allow-Origin': '*'
+      });
+      res.end();
+      return true;
+    }
+    const ext = path.extname(fullPath).toLowerCase();
+    const contentType = ext === '.pdf'
+      ? 'application/pdf'
+      : (ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg'));
+    res.writeHead(200, {
+      'Content-Type': contentType,
+      'ETag': etag,
+      'Cache-Control': 'public, max-age=3600',
+      'Access-Control-Allow-Origin': '*'
+    });
+    const stream = fs.createReadStream(fullPath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end();
+    });
+    stream.pipe(res);
+    return true;
+  }
+
+  // GET /api/personas/historial-buscar?q=...
+  if (apiPath === '/api/personas/historial-buscar' && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const q = (parsedUrl.searchParams.get('q') || '').trim();
+      const esNumero = /^\d+$/.test(q);
+      const qLike = `%${q}%`;
+
+      // Unifica clientes locales + pedidos_pn + pedidos (priorizando quienes tienen historial)
+      const sql = q
+        ? `WITH base AS (
+             SELECT nro_cliente, TRIM(nombre) AS nombre, COALESCE(dni, '') AS dni,
+                    COALESCE(telefono, '') AS telefono, NULL::text AS lider, 0 AS campanas, 1 AS prio
+             FROM public.clientes
+             WHERE nombre ILIKE $1 OR CAST(nro_cliente AS TEXT) LIKE $2
+             UNION ALL
+             SELECT nro_cliente, TRIM(nombre) AS nombre, '' AS dni, '' AS telefono,
+                    MAX(nombre_lider) AS lider, COUNT(DISTINCT campana)::int AS campanas, 2 AS prio
+             FROM pedidos.pedidos_pn
+             WHERE estado = 'activo' AND (nombre ILIKE $1 OR CAST(nro_cliente AS TEXT) LIKE $2)
+             GROUP BY nro_cliente, TRIM(nombre)
+             UNION ALL
+             SELECT nro_cliente, TRIM(nombre) AS nombre, '' AS dni, '' AS telefono,
+                    MAX(nombre_lider) AS lider, COUNT(DISTINCT campana)::int AS campanas, 2 AS prio
+             FROM pedidos.pedidos
+             WHERE estado = 'activo' AND (nombre ILIKE $1 OR CAST(nro_cliente AS TEXT) LIKE $2)
+             GROUP BY nro_cliente, TRIM(nombre)
+           ),
+           dedup AS (
+             SELECT COALESCE(nro_cliente, 0) AS nro_key,
+                    MAX(nro_cliente) AS nro_cliente,
+                    MAX(nombre) AS nombre,
+                    MAX(NULLIF(dni, '')) AS dni,
+                    MAX(NULLIF(telefono, '')) AS telefono,
+                    MAX(lider) AS lider,
+                    SUM(campanas)::int AS campanas,
+                    MIN(prio) AS prio
+             FROM base
+             GROUP BY COALESCE(nro_cliente, 0), UPPER(TRIM(nombre))
+           )
+           SELECT nro_cliente, nombre, COALESCE(dni, '') AS dni, COALESCE(telefono, '') AS telefono,
+                  COALESCE(lider, '') AS lider, campanas
+           FROM dedup
+           ORDER BY
+             CASE WHEN $3 AND CAST(nro_cliente AS TEXT) = $4 THEN 0 ELSE 1 END,
+             campanas DESC,
+             nombre ASC
+           LIMIT 25`
+        : `SELECT p.nro_cliente, MAX(TRIM(p.nombre)) AS nombre,
+                  COALESCE(MAX(c.dni), '') AS dni,
+                  COALESCE(MAX(c.telefono), '') AS telefono,
+                  COALESCE(MAX(p.nombre_lider), '') AS lider,
+                  COUNT(DISTINCT p.campana)::int AS campanas
+           FROM pedidos.pedidos_pn p
+           LEFT JOIN public.clientes c ON c.nro_cliente = p.nro_cliente
+           WHERE p.estado = 'activo'
+           GROUP BY p.nro_cliente
+           ORDER BY campanas DESC, MAX(p.nombre) ASC
+           LIMIT 25`;
+
+      const params = q ? [qLike, `${q}%`, esNumero, q] : [];
+      const resDb = await db.query(sql, params);
+
+      sendJson(200, { ok: true, resultados: resDb.rows });
+    } catch (err) {
+      console.error('Error en GET /api/personas/historial-buscar:', err);
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // GET /api/personas/historial?nro=...&nombre=...
+  if (apiPath === '/api/personas/historial' && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const nroParam = (parsedUrl.searchParams.get('nro') || '').trim();
+      const nombreParam = (parsedUrl.searchParams.get('nombre') || '').trim();
+      const nroNum = /^\d+$/.test(nroParam) ? parseInt(nroParam, 10) : null;
+
+      if (!nroNum && !nombreParam) {
+        sendJson(400, { ok: false, error: 'Debe indicar nro o nombre del cliente' });
+        return true;
+      }
+
+      // 1. Ficha del cliente (public.clientes + logistica.datos_envio)
+      let clienteLocal = null;
+      if (nroNum) {
+        const r = await db.query(
+          'SELECT id, nro_cliente, nombre, telefono, dni, observaciones, fecha_nacimiento FROM public.clientes WHERE nro_cliente = $1 LIMIT 1',
+          [nroNum]
+        );
+        if (r.rows.length) clienteLocal = r.rows[0];
+      }
+      if (!clienteLocal && nombreParam) {
+        const r = await db.query(
+          'SELECT id, nro_cliente, nombre, telefono, dni, observaciones, fecha_nacimiento FROM public.clientes WHERE UPPER(TRIM(nombre)) = UPPER($1) OR nombre ILIKE $2 ORDER BY id LIMIT 1',
+          [nombreParam, `%${nombreParam}%`]
+        );
+        if (r.rows.length) clienteLocal = r.rows[0];
+      }
+
+      const nroFinal = nroNum || (clienteLocal ? clienteLocal.nro_cliente : null);
+      const nombreFinal = (clienteLocal && clienteLocal.nombre) || nombreParam || '';
+
+      const nombreConsulta = nombreFinal;
+      const dniFinal = (clienteLocal && clienteLocal.dni) || '';
+
+      // Datos de envío preferidos (logistica.datos_envio)
+      let datosEnvioPref = null;
+      if (nombreConsulta) {
+        const rEnvPref = await db.query('SELECT provincia, localidad, sucursal, nombre FROM logistica.datos_envio');
+        let bestSc = 0;
+        for (const row of rEnvPref.rows) {
+          const sc = puntajeCoincidenciaNombre(nombreConsulta, row.nombre);
+          if (sc > bestSc) {
+            bestSc = sc;
+            datosEnvioPref = row;
+          }
+        }
+      }
+
+      // Mapa de campañas -> objeto unificado
+      const campanasMap = new Map();
+      const getCampObj = (campRaw) => {
+        const c = normalizarCampanaEntrega(campRaw) || String(campRaw || '').trim();
+        if (!c) return null;
+        if (!campanasMap.has(c)) {
+          campanasMap.set(c, {
+            campana: c,
+            nro_cliente: nroFinal || null,
+            lider: '',
+            pedidos: [],
+            comprobantes: [],
+            envios: [],
+            facturas: []
+          });
+        }
+        return campanasMap.get(c);
+      };
+
+      // 2. Pedidos Empresa (pedidos.pedidos_pn)
+      const resPn = nroFinal
+        ? await db.query(
+            `SELECT id_pedido_pn, campana, nro_cliente, nombre, nro_lider, nombre_lider,
+                    ud_entregadas, faltantes, ud_pedidas, pvp, extras, ofertas, costo_rev, bonif, archivo_origen
+             FROM pedidos.pedidos_pn
+             WHERE estado = 'activo' AND nro_cliente = $1
+             ORDER BY campana DESC`,
+            [nroFinal]
+          )
+        : await db.query(
+            `SELECT id_pedido_pn, campana, nro_cliente, nombre, nro_lider, nombre_lider,
+                    ud_entregadas, faltantes, ud_pedidas, pvp, extras, ofertas, costo_rev, bonif, archivo_origen
+             FROM pedidos.pedidos_pn
+             WHERE estado = 'activo' AND nombre ILIKE $1
+             ORDER BY campana DESC`,
+            [`%${nombreConsulta}%`]
+          );
+
+      const campanasConEmpresa = new Set();
+      for (const r of resPn.rows) {
+        const cObj = getCampObj(r.campana);
+        if (!cObj) continue;
+        campanasConEmpresa.add(cObj.campana);
+        if (r.nro_cliente) cObj.nro_cliente = r.nro_cliente;
+        if (r.nombre_lider) cObj.lider = r.nombre_lider;
+        cObj.pedidos.push({
+          fuente: 'Empresa',
+          campana: cObj.campana,
+          nro_cliente: r.nro_cliente,
+          nombre: r.nombre,
+          lider: r.nombre_lider || '',
+          ud_pedidas: Number(r.ud_pedidas) || 0,
+          ud_entregadas: Number(r.ud_entregadas) || 0,
+          faltantes: Number(r.faltantes) || 0,
+          pvp: Number(r.pvp) || 0,
+          extras: Number(r.extras) || 0,
+          ofertas: Number(r.ofertas) || 0,
+          costo_rev: Number(r.costo_rev) || 0,
+          bonif: Number(r.bonif) || 0
+        });
+      }
+
+      // 3. Pedidos Minipedido (Excels *Gerencia_Original*.xlsx para campañas sin datos de Empresa aún, o complemento)
+      try {
+        const archivosMp = listarArchivosGerenciaOriginal();
+        for (const item of archivosMp) {
+          const parsed = parsearGerenciaOriginal(item.fullPath, item.campana);
+          for (const p of parsed.pedidos) {
+            const matchNro = nroFinal && Number(p.nro) === Number(nroFinal);
+            const matchNom = !matchNro && nombreConsulta && puntajeCoincidenciaNombre(nombreConsulta, p.cliente) >= 2;
+            if (!matchNro && !matchNom) continue;
+            const cObj = getCampObj(item.campana);
+            if (!cObj) continue;
+            if (!cObj.nro_cliente && p.nro) cObj.nro_cliente = Number(p.nro) || p.nro;
+            if (!cObj.lider && p.lider) cObj.lider = p.lider;
+            // Si ya existe en Empresa para esta campaña, no duplicamos las sumas; lo marcamos o solo agregamos si no está en Empresa
+            if (!campanasConEmpresa.has(cObj.campana)) {
+              cObj.pedidos.push({
+                fuente: 'Minipedido',
+                campana: cObj.campana,
+                nro_cliente: Number(p.nro) || p.nro,
+                nombre: p.cliente,
+                lider: p.lider || '',
+                ud_pedidas: Number(p.unidades ?? p.ud_pedidas) || 0,
+                ud_entregadas: 0,
+                faltantes: Number(p.faltantes) || 0,
+                pvp: Number(p.pvp) || 0,
+                extras: Number(p.extras) || 0,
+                ofertas: 0,
+                costo_rev: 0,
+                bonif: 0
+              });
+            }
+          }
+        }
+      } catch (mpErr) {
+        console.warn('Aviso leyendo Minipedido en historial:', mpErr.message);
+      }
+
+      // También verificar pedidos.pedidos (BD) por si hay campañas que no estén ni en pedidos_pn ni en Excels
+      const resPedBd = nroFinal
+        ? await db.query(
+            `SELECT campana, nro_cliente, nombre, ud_pedidas, faltantes, pvp, extras, nombre_lider
+             FROM pedidos.pedidos
+             WHERE estado = 'activo' AND nro_cliente = $1`,
+            [nroFinal]
+          )
+        : { rows: [] };
+      for (const r of resPedBd.rows) {
+        const cObj = getCampObj(r.campana);
+        if (!cObj || cObj.pedidos.length > 0) continue;
+        if (!cObj.nro_cliente && r.nro_cliente) cObj.nro_cliente = r.nro_cliente;
+        if (!cObj.lider && r.nombre_lider) cObj.lider = r.nombre_lider;
+        cObj.pedidos.push({
+          fuente: 'Minipedido BD',
+          campana: cObj.campana,
+          nro_cliente: r.nro_cliente,
+          nombre: r.nombre,
+          lider: r.nombre_lider || '',
+          ud_pedidas: Number(r.ud_pedidas) || 0,
+          ud_entregadas: 0,
+          faltantes: Number(r.faltantes) || 0,
+          pvp: Number(r.pvp) || 0,
+          extras: Number(r.extras) || 0,
+          ofertas: 0,
+          costo_rev: 0,
+          bonif: 0
+        });
+      }
+
+      // Construir lista de nombres conocidos del cliente para mejorar el matching de comprobantes y envíos
+      const nombresRef = new Set();
+      if (nombreConsulta) nombresRef.add(nombreConsulta);
+      if (clienteBase) {
+        const nomBase = `${clienteBase.apellido || ''} ${clienteBase.nombre || ''}`.trim();
+        if (nomBase) nombresRef.add(nomBase);
+      }
+      for (const cObj of campanasMap.values()) {
+        for (const p of cObj.pedidos) {
+          if (p.nombre) nombresRef.add(p.nombre);
+        }
+      }
+      const nombresRefArr = [...nombresRef].filter(Boolean);
+      const matchNombreCliente = (texto) => {
+        if (!texto) return false;
+        let best = 0;
+        for (const ref of nombresRefArr) {
+          const sc = puntajeCoincidenciaNombre(ref, texto);
+          if (sc > best) best = sc;
+        }
+        return best > 0;
+      };
+
+      // 4. Comprobantes (comprobantes_carpeta + manuales + ocr + portal)
+      const resComps = await db.query(
+        `SELECT
+           c.id_compr_carpeta,
+           REGEXP_REPLACE(UPPER(c.campana), '^C', '') AS campana,
+           c.archivo,
+           c.extension,
+           c.lider_subcarpeta,
+           c.fecha_archivo,
+           COALESCE(NULLIF(TRIM(m.nombre), ''), c.nombre) AS nombre,
+           COALESCE(m.importe, o.importe, c.importe, 0) AS importe,
+           COALESCE(m.fecha, o.fecha, c.fecha_archivo) AS fecha,
+           COALESCE(NULLIF(TRIM(m.hora), ''), NULLIF(TRIM(o.hora), ''), c.hora_archivo, '') AS hora,
+           COALESCE(NULLIF(TRIM(m.destino), ''), NULLIF(TRIM(o.destino), ''), '') AS destino,
+           COALESCE(NULLIF(TRIM(o.origen), ''), NULLIF(TRIM(o.emisor), ''), '') AS emisor,
+           COALESCE(NULLIF(TRIM(m.lider), ''), NULLIF(TRIM(c.lider_subcarpeta), ''), '') AS lider,
+           COALESCE(o.codigo, '') AS codigo,
+           COALESCE(m.observaciones, c.observaciones, '') AS observaciones,
+           COALESCE(p.estado_envio, '') AS estado_portal,
+           COALESCE(p.dni_cliente, '') AS dni_portal,
+           false AS sin_archivo
+         FROM public.comprobantes_carpeta c
+         LEFT JOIN public.comprobantes_manuales m
+           ON m.id_compr_carpeta = c.id_compr_carpeta AND m.estado = 'activo'
+         LEFT JOIN public.comprobantes_ocr o
+           ON o.id_compr_carpeta = c.id_compr_carpeta
+         LEFT JOIN LATERAL (
+           SELECT estado_envio, dni_cliente
+           FROM public.comprobantes_portal pp
+           WHERE pp.id_compr_carpeta = c.id_compr_carpeta
+           ORDER BY pp.fecha_subida DESC NULLS LAST
+           LIMIT 1
+         ) p ON true
+         WHERE COALESCE(c.en_drive, true) = true
+         UNION ALL
+         SELECT
+           NULL::int AS id_compr_carpeta,
+           REGEXP_REPLACE(UPPER(m.campana), '^C', '') AS campana,
+           '' AS archivo,
+           '' AS extension,
+           '' AS lider_subcarpeta,
+           NULL::date AS fecha_archivo,
+           m.nombre,
+           COALESCE(m.importe, 0) AS importe,
+           m.fecha,
+           COALESCE(m.hora, '') AS hora,
+           COALESCE(m.destino, '') AS destino,
+           '' AS emisor,
+           COALESCE(m.lider, '') AS lider,
+           '' AS codigo,
+           COALESCE(m.observaciones, '') AS observaciones,
+           '' AS estado_portal,
+           '' AS dni_portal,
+           true AS sin_archivo
+         FROM public.comprobantes_manuales m
+         WHERE m.estado = 'activo' AND m.id_compr_carpeta IS NULL`
+      );
+
+      const dniNorm = String(dniFinal || '').replace(/\D/g, '');
+      for (const comp of resComps.rows) {
+        const matchDni = dniNorm && dniNorm.length >= 6 && String(comp.dni_portal || '').replace(/\D/g, '') === dniNorm;
+        const matchNom = matchNombreCliente(comp.nombre) || matchNombreCliente(comp.archivo);
+        if (!matchDni && !matchNom) continue;
+
+        const cObj = getCampObj(comp.campana);
+        if (!cObj) continue;
+        if (!cObj.lider && comp.lider) cObj.lider = comp.lider;
+
+        const ext = (comp.extension || path.extname(comp.archivo || '')).toLowerCase();
+        const esPdf = ext === '.pdf';
+        const previewUrl = comp.archivo
+          ? `/api/comprobante-preview?campana=${encodeURIComponent(cObj.campana)}&archivo=${encodeURIComponent(comp.archivo)}`
+          : null;
+
+        cObj.comprobantes.push({
+          id_compr_carpeta: comp.id_compr_carpeta,
+          campana: cObj.campana,
+          fecha: comp.fecha ? String(comp.fecha).slice(0, 10) : '',
+          hora: comp.hora || '',
+          nombre: comp.nombre || '',
+          importe: Number(comp.importe) || 0,
+          destino: comp.destino || '',
+          emisor: comp.emisor || '',
+          lider: comp.lider || '',
+          codigo: comp.codigo || '',
+          observaciones: comp.observaciones || '',
+          estado_portal: comp.estado_portal || '',
+          archivo: comp.archivo || '',
+          es_pdf: esPdf,
+          sin_archivo: Boolean(comp.sin_archivo),
+          preview_url: previewUrl
+        });
+      }
+
+      // 5. Envíos (logistica.pdf_correo)
+      const resEnvios = await db.query(
+        `SELECT id_pdf_correo, campana, archivo, pagina, remitente, destinatario,
+                direccion, codigo_postal, sucursal, provincia, tn, tt, created_at
+         FROM logistica.pdf_correo
+         ORDER BY campana DESC, archivo, pagina`
+      );
+      const enviosArchivosVistos = new Set();
+      for (const env of resEnvios.rows) {
+        if (!matchNombreCliente(env.destinatario)) continue;
+        const cObj = getCampObj(env.campana);
+        if (!cObj) continue;
+        enviosArchivosVistos.add(`${cObj.campana}|${String(env.archivo || '').toLowerCase()}`);
+        const previewUrl = env.archivo
+          ? `/api/logistica/envio-preview?campana=${encodeURIComponent(cObj.campana)}&archivo=${encodeURIComponent(env.archivo)}`
+          : null;
+        cObj.envios.push({
+          fuente: 'Correo Argentino (etiqueta)',
+          id_pdf_correo: env.id_pdf_correo,
+          campana: cObj.campana,
+          archivo: env.archivo || '',
+          pagina: Number(env.pagina) || 1,
+          remitente: env.remitente || '',
+          destinatario: env.destinatario || '',
+          direccion: env.direccion || '',
+          codigo_postal: env.codigo_postal || '',
+          sucursal: env.sucursal || '',
+          provincia: env.provincia || '',
+          tn: env.tn || '',
+          tt: env.tt || '',
+          es_pdf: String(env.archivo || '').toLowerCase().endsWith('.pdf'),
+          preview_url: previewUrl
+        });
+      }
+
+      // 5b. También buscar archivos sueltos en 05 ENVÍOS cuyo nombre mencione al cliente
+      try {
+        if (fs.existsSync(ENVIOS_DRIVE_DIR) && nombresRefArr.length > 0) {
+          const entries = fs.readdirSync(ENVIOS_DRIVE_DIR, { withFileTypes: true });
+          const scanFile = (campHint, relPath, fileName) => {
+            const ext = path.extname(fileName).toLowerCase();
+            if (!['.pdf', '.jpg', '.jpeg', '.png', '.webp'].includes(ext)) return;
+            if (!matchNombreCliente(fileName)) return;
+            const campMatch = fileName.match(/(?:^|[^0-9])C?(\d{4})(?:[^0-9]|$)/i);
+            const camp = normalizarCampanaEntrega(campHint || (campMatch ? campMatch[1] : '')) || 'S/C';
+            const dedupKey = `${camp}|${fileName.toLowerCase()}`;
+            if (enviosArchivosVistos.has(dedupKey)) return;
+            enviosArchivosVistos.add(dedupKey);
+            const cObj = getCampObj(camp);
+            if (!cObj) return;
+            cObj.envios.push({
+              fuente: 'Archivo en Drive (05 ENVÍOS)',
+              id_pdf_correo: null,
+              campana: cObj.campana,
+              archivo: relPath,
+              pagina: 1,
+              remitente: '',
+              destinatario: nombreConsulta,
+              direccion: '',
+              codigo_postal: '',
+              sucursal: '',
+              provincia: '',
+              tn: '',
+              tt: '',
+              es_pdf: ext === '.pdf',
+              preview_url: `/api/logistica/envio-preview?campana=${encodeURIComponent(cObj.campana)}&archivo=${encodeURIComponent(relPath)}`
+            });
+          };
+
+          for (const ent of entries) {
+            if (ent.isFile()) {
+              scanFile('', ent.name, ent.name);
+            } else if (ent.isDirectory()) {
+              const subCamp = normalizarCampanaEntrega(ent.name) || '';
+              const subDir = path.join(ENVIOS_DRIVE_DIR, ent.name);
+              try {
+                for (const subF of fs.readdirSync(subDir)) {
+                  const fullSub = path.join(subDir, subF);
+                  if (fs.statSync(fullSub).isFile()) {
+                    scanFile(subCamp, path.join(ent.name, subF), subF);
+                  }
+                }
+              } catch (_) {}
+            }
+          }
+        }
+      } catch (envDirErr) {
+        console.warn('Aviso escaneando 05 ENVÍOS para historial:', envDirErr.message);
+      }
+
+      // 6. Facturas desde pedidos.historial_facturas + respaldo en Drive (PEDIDOS\<campana>\...)
+      const facturasVistas = new Set();
+      try {
+        const resFacDb = await db.query(
+          `SELECT id_factura, campana, archivo, nombre_archivo, es_pdf,
+                  nro_pedido, nro_cliente, cliente, dni, lider,
+                  fecha_pedido, provincia, unidades_pedidas, unidades_entregadas,
+                  subtotal_semijoyas, voucher_incorp, total_pvp, ganancia_pct,
+                  ganancia_monto, total_a_pagar, items_json, observaciones
+           FROM pedidos.historial_facturas
+           WHERE estado = 'activo'`
+        );
+        for (const fac of resFacDb.rows) {
+          const coincideNro = nroFinal && fac.nro_cliente && Number(fac.nro_cliente) === Number(nroFinal);
+          const coincideNom = matchNombreCliente(fac.cliente || fac.nombre_archivo);
+          if (!coincideNro && !coincideNom) continue;
+          const camp = normalizarCampanaEntrega(fac.campana) || 'S/C';
+          const dedupKey = `${camp}|${String(fac.nombre_archivo || '').toLowerCase()}`;
+          if (facturasVistas.has(dedupKey)) continue;
+          facturasVistas.add(dedupKey);
+          const cObj = getCampObj(camp);
+          if (!cObj) continue;
+          cObj.facturas.push({
+            id_factura: fac.id_factura,
+            fuente: 'historial_facturas',
+            campana: cObj.campana,
+            archivo: fac.archivo,
+            nombre_archivo: fac.nombre_archivo,
+            es_pdf: Boolean(fac.es_pdf),
+            nro_pedido: fac.nro_pedido || '',
+            nro_cliente: fac.nro_cliente,
+            cliente: fac.cliente || '',
+            dni: fac.dni || '',
+            lider: fac.lider || '',
+            fecha_pedido: fac.fecha_pedido ? String(fac.fecha_pedido).slice(0, 10) : '',
+            provincia: fac.provincia || '',
+            unidades_pedidas: fac.unidades_pedidas,
+            unidades_entregadas: fac.unidades_entregadas,
+            subtotal_semijoyas: fac.subtotal_semijoyas !== null ? Number(fac.subtotal_semijoyas) : null,
+            voucher_incorp: fac.voucher_incorp !== null ? Number(fac.voucher_incorp) : null,
+            total_pvp: fac.total_pvp !== null ? Number(fac.total_pvp) : null,
+            ganancia_pct: fac.ganancia_pct !== null ? Number(fac.ganancia_pct) : null,
+            ganancia_monto: fac.ganancia_monto !== null ? Number(fac.ganancia_monto) : null,
+            total_a_pagar: fac.total_a_pagar !== null ? Number(fac.total_a_pagar) : null,
+            items_json: Array.isArray(fac.items_json) ? fac.items_json : [],
+            observaciones: fac.observaciones || '',
+            preview_url: `/api/personas/factura-preview?campana=${encodeURIComponent(cObj.campana)}&archivo=${encodeURIComponent(fac.archivo)}`
+          });
+        }
+      } catch (facDbErr) {
+        console.warn('Aviso leyendo pedidos.historial_facturas para historial:', facDbErr.message);
+      }
+
+      try {
+        if (fs.existsSync(FACTURAS_DIR) && nombresRefArr.length > 0) {
+          const entriesFac = fs.readdirSync(FACTURAS_DIR, { withFileTypes: true });
+          const scanFactura = (campHint, relPath, fileName) => {
+            const ext = path.extname(fileName).toLowerCase();
+            if (!['.pdf', '.jpg', '.jpeg', '.png', '.webp'].includes(ext)) return;
+            if (!matchNombreCliente(fileName)) return;
+            const campMatch = fileName.match(/(?:^|[^0-9])C?(\d{4})(?:[^0-9]|$)/i);
+            const camp = normalizarCampanaEntrega(campHint || (campMatch ? campMatch[1] : '')) || 'S/C';
+            const dedupKey = `${camp}|${fileName.toLowerCase()}`;
+            if (facturasVistas.has(dedupKey)) return;
+            facturasVistas.add(dedupKey);
+            const cObj = getCampObj(camp);
+            if (!cObj) return;
+            const relNorm = relPath.replace(/\\/g, '/');
+            cObj.facturas.push({
+              id_factura: null,
+              fuente: 'Facturas (PEDIDOS)',
+              campana: cObj.campana,
+              archivo: relNorm,
+              nombre_archivo: fileName,
+              es_pdf: ext === '.pdf',
+              preview_url: `/api/personas/factura-preview?campana=${encodeURIComponent(cObj.campana)}&archivo=${encodeURIComponent(relNorm)}`
+            });
+          };
+
+          for (const ent of entriesFac) {
+            if (ent.isFile()) {
+              scanFactura('', ent.name, ent.name);
+            } else if (ent.isDirectory()) {
+              const subCamp = normalizarCampanaEntrega(ent.name) || '';
+              const subDir = path.join(FACTURAS_DIR, ent.name);
+              try {
+                for (const subF of fs.readdirSync(subDir)) {
+                  const fullSub = path.join(subDir, subF);
+                  if (fs.statSync(fullSub).isFile()) {
+                    scanFactura(subCamp, path.join(ent.name, subF), subF);
+                  }
+                }
+              } catch (_) {}
+            }
+          }
+        }
+      } catch (facDirErr) {
+        console.warn('Aviso escaneando PEDIDOS (facturas) para historial:', facDirErr.message);
+      }
+
+      // Ordenar campañas: más reciente primero (YY, NN descendente; 'S/C' al final)
+      const campanas = [...campanasMap.values()].map(c => {
+        const ud_pedidas = c.pedidos.reduce((s, p) => s + (p.ud_pedidas || 0), 0);
+        const faltantes = c.pedidos.reduce((s, p) => s + (p.faltantes || 0), 0);
+        const pvp = Math.round(c.pedidos.reduce((s, p) => s + (p.pvp || 0), 0) * 100) / 100;
+        const total_comprobantes = Math.round(c.comprobantes.reduce((s, x) => s + (x.importe || 0), 0) * 100) / 100;
+        return {
+          ...c,
+          resumen: {
+            ud_pedidas,
+            faltantes,
+            pvp,
+            comprobantes_count: c.comprobantes.length,
+            comprobantes_total: total_comprobantes,
+            envios_count: c.envios.length,
+            facturas_count: c.facturas.length
+          }
+        };
+      });
+
+      const campSortKey = (code) => {
+        const m = String(code || '').match(/^(\d{2})(\d{2})$/);
+        if (!m) return -1;
+        return Number(m[2]) * 100 + Number(m[1]);
+      };
+      campanas.sort((a, b) => campSortKey(b.campana) - campSortKey(a.campana));
+
+      // KPIs globales
+      const kpis = {
+        campanas: campanas.length,
+        ud_pedidas: campanas.reduce((s, c) => s + c.resumen.ud_pedidas, 0),
+        faltantes: campanas.reduce((s, c) => s + c.resumen.faltantes, 0),
+        pvp: Math.round(campanas.reduce((s, c) => s + c.resumen.pvp, 0) * 100) / 100,
+        comprobantes_count: campanas.reduce((s, c) => s + c.resumen.comprobantes_count, 0),
+        comprobantes_total: Math.round(campanas.reduce((s, c) => s + c.resumen.comprobantes_total, 0) * 100) / 100,
+        envios_count: campanas.reduce((s, c) => s + c.resumen.envios_count, 0),
+        facturas_count: campanas.reduce((s, c) => s + c.resumen.facturas_count, 0)
+      };
+
+      const liderActual = (campanas.find(c => c.lider) || {}).lider || '';
+
+      sendJson(200, {
+        ok: true,
+        cliente: {
+          nro_cliente: nroFinal,
+          nombre: nombreConsulta,
+          dni: dniFinal,
+          telefono: (clienteLocal && clienteLocal.telefono) || '',
+          email: '',
+          direccion: '',
+          localidad: (datosEnvioPref && datosEnvioPref.localidad) || '',
+          provincia: (datosEnvioPref && datosEnvioPref.provincia) || '',
+          sucursal_envio: (datosEnvioPref && datosEnvioPref.sucursal) || '',
+          fecha_nacimiento: (clienteLocal && clienteLocal.fecha_nacimiento) || null,
+          campana_ingreso: '',
+          lider_actual: liderActual,
+          observaciones: (clienteLocal && clienteLocal.observaciones) || ''
+        },
+        kpis,
+        campanas
+      });
+    } catch (err) {
+      console.error('Error en GET /api/personas/historial:', err);
       sendJson(500, { ok: false, error: err.message });
     }
     return true;

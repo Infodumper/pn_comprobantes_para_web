@@ -75,6 +75,11 @@ export async function fetchEscanearCampana(campana) {
   return res.json();
 }
 
+export async function fetchUltimoEscaneo() {
+  const res = await fetch(`${getApiBaseUrl()}/api/ultimo-escaneo`);
+  return res.json();
+}
+
 export async function fetchGenerarExcel(campana) {
   const res = await fetch(`${getApiBaseUrl()}/api/generar-excel?campana=${encodeURIComponent(campana)}`);
   return res.json();

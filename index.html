@@ -18,7 +18,7 @@
     }
   </script>
   <link rel="stylesheet" href="../styles/base.css" />
-  <link rel="stylesheet" href="styles.css?v=20261217_02" />
+  <link rel="stylesheet" href="styles.css?v=20261219_01" />
 </head>
 <body>
   <!-- Header / Barra de Navegación -->
@@ -423,28 +423,32 @@
       <!-- Panel de Campaña -->
       <div id="contenedor-resultado-campana" class="results-container">
         <!-- Resumen de Campaña -->
-        <div class="client-summary-card">
-          <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 1rem; flex-wrap: wrap;">
-          <div class="client-summary__left">
-            <div class="client-avatar" style="background-color: var(--verde-suave-light); color: var(--verde-suave);">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-              </svg>
-            </div>
-            <div class="client-info">
-              <div style="display: flex; align-items: baseline; gap: 0.6rem;">
-                <span class="client-info__label">Campaña</span>
-                <span id="resumen-campana-mes" style="font-size: 0.82rem; font-weight: 600; color: var(--azul-kaizuna);"></span>
+        <div class="client-summary-card cargar-summary-card">
+          <!-- Fila 1: Identificación de campaña -->
+          <div class="cargar-summary__header">
+            <div class="client-summary__left">
+              <div class="client-avatar" style="background-color: var(--verde-suave-light); color: var(--verde-suave);">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                </svg>
               </div>
-              <h3 class="client-info__name" id="resumen-campana-codigo">1126</h3>
-              <p class="client-info__dni" id="resumen-campana-carpeta">Carpeta: —</p>
-              <p class="client-info__dni" style="margin-top: 0.2rem; color: var(--azul-kaizuna); font-size: 0.8rem;">
-                Usuario: <strong id="resumen-usuario-nombre">Paola Estévez</strong>
-              </p>
+              <div class="client-info">
+                <div style="display: flex; align-items: baseline; gap: 0.6rem;">
+                  <span class="client-info__label">Campaña</span>
+                  <span id="resumen-campana-mes" style="font-size: 0.82rem; font-weight: 600; color: var(--azul-kaizuna);"></span>
+                </div>
+                <h3 class="client-info__name" id="resumen-campana-codigo">—</h3>
+                <p class="client-info__dni" id="resumen-campana-carpeta">Carpeta: —</p>
+                <p class="client-info__dni" style="margin-top: 0.2rem; color: var(--azul-kaizuna); font-size: 0.8rem;">
+                  Usuario: <strong id="resumen-usuario-nombre">Paola Estévez</strong>
+                </p>
+              </div>
             </div>
           </div>
-          <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
-            <div class="input-with-icon" style="min-width: 210px;">
+
+          <!-- Fila 2: Selector de campaña + Escanear + Exportar Excel -->
+          <div class="cargar-summary__controls">
+            <div class="input-with-icon" style="min-width: 240px;">
               <svg class="input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
               </svg>
@@ -476,42 +480,41 @@
               <span class="btn__label">Exportar Excel</span>
             </button>
           </div>
-          </div>
 
-          <!-- Métricas del escaneo + Botones en una sola línea -->
-          <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 1rem; flex-wrap: nowrap;">
-          <!-- Métricas del escaneo -->
-          <div class="client-stats" style="flex-shrink: 0;">
-            <div class="stat-item">
-              <span class="stat-item__value" id="stat-campana-total">0</span>
-              <span class="stat-item__label">Encontrados</span>
+          <!-- Fila 3: Métricas del escaneo + Botones de subida -->
+          <div class="cargar-summary__footer">
+            <!-- Métricas del escaneo -->
+            <div class="client-stats" style="flex-shrink: 0;">
+              <div class="stat-item">
+                <span class="stat-item__value" id="stat-campana-total">0</span>
+                <span class="stat-item__label">Encontrados</span>
+              </div>
+              <div class="stat-item">
+                <span class="stat-item__value" style="color: var(--verde-suave);" id="stat-campana-subidos">0</span>
+                <span class="stat-item__label">Ya Subidos</span>
+              </div>
+              <div class="stat-item stat-item--highlight">
+                <span class="stat-item__value" style="color: var(--azul-kaizuna);" id="stat-campana-faltantes">0</span>
+                <span class="stat-item__label">Faltan Subir</span>
+              </div>
             </div>
-            <div class="stat-item">
-              <span class="stat-item__value" style="color: var(--verde-suave);" id="stat-campana-subidos">0</span>
-              <span class="stat-item__label">Ya Subidos</span>
-            </div>
-            <div class="stat-item stat-item--highlight">
-              <span class="stat-item__value" style="color: var(--azul-kaizuna);" id="stat-campana-faltantes">0</span>
-              <span class="stat-item__label">Faltan Subir</span>
-            </div>
-          </div>
 
-          <!-- Botones de acción masiva: Subir Todo, Subir Seleccionados y Exportar Excel -->
-          <div class="client-summary__actions" style="display: flex; gap: 0.5rem; flex-wrap: nowrap; flex-shrink: 0;">
-            <button type="button" class="btn btn--primary btn--lg" id="btn-subir-todo" title="Subir todos los comprobantes que aún no se han subido (en lotes internos de 10)">
-              <span class="btn__spinner" aria-hidden="true"></span>
-              <svg class="btn__icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                <polyline points="17 8 12 3 7 8"></polyline>
-                <line x1="12" y1="3" x2="12" y2="15"></line>
-              </svg>
-              <span class="btn__label" id="label-subir-todo">Subir Todo</span>
-            </button>
-            <button type="button" class="btn btn--outline btn--lg" id="btn-subir-faltantes" style="display: none;" title="Subir únicamente los comprobantes marcados con la casilla">
-              <span class="btn__spinner" aria-hidden="true"></span>
-              <span class="btn__label" id="label-subir-seleccionados">Subir Seleccionados</span>
-            </button>
-          </div>
+            <!-- Botones de acción masiva: Subir Todo y Subir Seleccionados -->
+            <div class="client-summary__actions" style="display: flex; gap: 0.5rem; flex-wrap: wrap; flex-shrink: 0;">
+              <button type="button" class="btn btn--primary btn--lg" id="btn-subir-todo" title="Subir todos los comprobantes que aún no se han subido (en lotes internos de 10)">
+                <span class="btn__spinner" aria-hidden="true"></span>
+                <svg class="btn__icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                </svg>
+                <span class="btn__label" id="label-subir-todo">Subir Todo</span>
+              </button>
+              <button type="button" class="btn btn--outline btn--lg" id="btn-subir-faltantes" style="display: none;" title="Subir únicamente los comprobantes marcados con la casilla">
+                <span class="btn__spinner" aria-hidden="true"></span>
+                <span class="btn__label" id="label-subir-seleccionados">Subir Seleccionados</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -899,7 +902,7 @@
     </div>
   </div>
 
-  <script type="module" src="app.js?v=20261217_02"></script>
+  <script type="module" src="app.js?v=20261219_01"></script>
   <script>
     (function () {
       function syncHashView() {
