@@ -4,6 +4,439 @@ const { execFile } = require('child_process');
 
 const FACTURAS_EXTS = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.webp']);
 
+const STOP_WORDS_DESC = new Set([
+  'DE', 'LA', 'EL', 'LOS', 'LAS', 'Y', 'CON', 'EN', 'POR', 'PARA',
+  'UN', 'UNA', 'AL', 'DEL', 'X', 'C', 'U', 'CLU', 'EXT', 'MAS'
+]);
+
+const GENERIC_WORDS_DESC = new Set([
+  'ANILLO', 'ANILLOS', 'AROS', 'ARO', 'DIJE', 'DIJES', 'CADENA', 'CADENAS',
+  'PULSERA', 'PULSERAS', 'GARGANTILLA', 'GARGANTILL', 'ALIANZA', 'ALIANZAS',
+  'CONJUNTO', 'CONJUNTOS', 'TOBILLERA', 'TOBILLERAS', 'ACERO', 'MUJER', 'HOMBRE'
+]);
+
+const OCR_CONFUSABLE_PAIRS = new Set([
+  '0O', 'O0', '0Q', 'Q0', '0D', 'D0',
+  '1I', 'I1', '1L', 'L1', 'IL', 'LI', '1T', 'T1',
+  '5S', 'S5', '8B', 'B8', '8E', 'E8', '6E', 'E6', '6G', 'G6',
+  '2Z', 'Z2', '4A', 'A4', 'A&', '&A', '8S', 'S8', '3B', 'B3', '38', '83'
+]);
+
+function normDescText(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function ocrLevenshtein(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  let prev = new Array(n + 1);
+  let curr = new Array(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    const ca = a[i - 1];
+    for (let j = 1; j <= n; j++) {
+      const cb = b[j - 1];
+      let subCost = 0;
+      if (ca !== cb) {
+        subCost = OCR_CONFUSABLE_PAIRS.has(ca + cb) ? 0.25 : 1.0;
+      }
+      curr[j] = Math.min(
+        prev[j] + 1,
+        curr[j - 1] + 1,
+        prev[j - 1] + subCost
+      );
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[n];
+}
+
+function simpleEditDist(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > 2) return 3;
+  let prev = new Array(n + 1);
+  let curr = new Array(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[n];
+}
+
+function commonPrefix(strings) {
+  if (!strings || strings.length === 0) return '';
+  let pref = strings[0];
+  for (let i = 1; i < strings.length; i++) {
+    while (pref && !strings[i].startsWith(pref)) {
+      pref = pref.slice(0, -1);
+    }
+  }
+  return pref;
+}
+
+function construirIndiceCatalogo(rows) {
+  const byCode = new Map();
+  const descMap = new Map();
+
+  for (const r of (rows || [])) {
+    const codigo = String(r.codigo || '').trim().toUpperCase();
+    if (!codigo || codigo.length < 5) continue;
+    const descripcion = String(r.descripcion || '').trim();
+    const precio = r.precio != null ? Math.round(Number(r.precio)) : null;
+    const entry = { codigo, descripcion, precio };
+    byCode.set(codigo, entry);
+
+    const nd = normDescText(descripcion);
+    if (!nd || nd.length < 6) continue;
+    const key = `${nd}|${precio || 0}`;
+    if (!descMap.has(key)) {
+      const rawTokens = nd.split(' ').filter(t => t.length >= 2 && !STOP_WORDS_DESC.has(t));
+      const tokens = rawTokens.map(t => ({
+        word: t,
+        weight: GENERIC_WORDS_DESC.has(t) ? 0.35 : 1.0,
+        generic: GENERIC_WORDS_DESC.has(t)
+      }));
+      const totalWeight = tokens.reduce((acc, t) => acc + t.weight, 0);
+      descMap.set(key, {
+        key,
+        normDesc: nd,
+        descripcion,
+        precio,
+        tokens,
+        totalWeight,
+        codigos: [codigo]
+      });
+    } else {
+      descMap.get(key).codigos.push(codigo);
+    }
+  }
+
+  return {
+    byCode,
+    allCodes: Array.from(byCode.keys()),
+    descGroups: Array.from(descMap.values()).filter(g => g.tokens.length >= 2)
+  };
+}
+
+function extractUnitPricesFromOcr(rawText) {
+  const prices = new Set();
+  const s = String(rawText || '');
+  // Montos típicos de unitarios: 11000.00, 11000,00, 11000,0C, 3990000 (sin coma), 2100C
+  const re1 = /\b([1-9]\d{3,5})[.,][0-9oOC]{2}\b/g;
+  let m;
+  while ((m = re1.exec(s)) !== null) {
+    const v = parseInt(m[1], 10);
+    if (v >= 3000 && v <= 500000) prices.add(v);
+  }
+  const re2 = /\b([1-9]\d{3,4})00\b/g;
+  while ((m = re2.exec(s)) !== null) {
+    const v = parseInt(m[1], 10);
+    if (v >= 3000 && v <= 500000) prices.add(v);
+  }
+  const re3 = /\b([1-9]\d{3})C\b/g;
+  while ((m = re3.exec(s)) !== null) {
+    const v = parseInt(m[1] + '0', 10);
+    if (v >= 3000 && v <= 500000) prices.add(v);
+  }
+  return prices;
+}
+
+function extraerTokensCodigoOcr(rawText) {
+  const s = String(rawText || '').toUpperCase();
+  const tokens = new Set();
+
+  // 1. Códigos separados por espacios: "A R 4094 R", "DI 9275A", "D1 1851 R"
+  const spacedRe = /\b([A-Z0-9])\s?([A-Z01])\s+([0-9OSBIZLEG&]{3,5})\s?([A-Z0-9OSBIZLEG&]{1,4})\b/g;
+  let m;
+  while ((m = spacedRe.exec(s)) !== null) {
+    const joined = (m[1] + m[2] + m[3] + m[4]).replace(/[^A-Z0-9&]/g, '');
+    if (joined.length >= 6 && joined.length <= 11 && !joined.startsWith('INS')) {
+      tokens.add(joined);
+    }
+  }
+
+  // 2. Tokens continuos alfanuméricos (incluyendo & por A, y recortando guiones finales)
+  const contRe = /(?:^|[\s(])([A-Z0-9&]{6,12})(?=[\s).,;:\-—]|$)/g;
+  while ((m = contRe.exec(s)) !== null) {
+    const tok = m[1].replace(/[^A-Z0-9&]/g, '');
+    if (tok.length < 6 || tok.length > 11) continue;
+    if (tok.startsWith('INS')) continue;
+    // Debe tener al menos 2 letras y 2 dígitos (o caracteres confusables)
+    const nLet = (tok.match(/[A-Z]/g) || []).length;
+    const nDig = (tok.match(/[0-9]/g) || []).length;
+    if (nLet >= 2 && nDig >= 2) {
+      tokens.add(tok);
+    }
+  }
+
+  return Array.from(tokens);
+}
+
+function matchDescWindow(group, textWords) {
+  if (!group.tokens.length || !textWords.length) return null;
+  const winSize = Math.min(textWords.length, group.tokens.length + 5);
+  let best = null;
+
+  for (let start = 0; start <= textWords.length - 1; start++) {
+    const end = Math.min(textWords.length, start + winSize);
+    const slice = textWords.slice(start, end);
+    let matchedWeight = 0;
+    let specificMatched = 0;
+    const usedPos = new Set();
+
+    for (const tk of group.tokens) {
+      let bestWordScore = 0;
+      let bestPos = -1;
+      for (let k = 0; k < slice.length; k++) {
+        if (usedPos.has(k)) continue;
+        const w = slice[k];
+        if (w === tk.word) {
+          bestWordScore = 1.0;
+          bestPos = k;
+          break;
+        }
+        if (tk.word.length >= 4 && w.length >= 4) {
+          const d = simpleEditDist(tk.word, w);
+          if (d === 1 && 0.85 > bestWordScore) {
+            bestWordScore = 0.85;
+            bestPos = k;
+          } else if (tk.word.length >= 6 && (tk.word.includes(w) || w.includes(tk.word)) && w.length >= 4 && 0.75 > bestWordScore) {
+            bestWordScore = 0.75;
+            bestPos = k;
+          }
+        }
+        // Palabra partida por OCR en dos tokens contiguos (ej. "ES" + "ENDOR" vs "ESPLENDOR")
+        if (k + 1 < slice.length && !usedPos.has(k + 1) && tk.word.length >= 6) {
+          const joined = w + slice[k + 1];
+          if (Math.abs(joined.length - tk.word.length) <= 2 && simpleEditDist(tk.word, joined) <= 2 && 0.8 > bestWordScore) {
+            bestWordScore = 0.8;
+            bestPos = k;
+          }
+        }
+      }
+      if (bestWordScore > 0) {
+        matchedWeight += tk.weight * bestWordScore;
+        if (bestPos >= 0) usedPos.add(bestPos);
+        if (!tk.generic && bestWordScore >= 0.75) specificMatched++;
+      }
+    }
+
+    const recall = group.totalWeight > 0 ? matchedWeight / group.totalWeight : 0;
+    if (!best || recall > best.recall || (recall === best.recall && specificMatched > best.specificMatched)) {
+      const posArr = Array.from(usedPos);
+      const spanStart = posArr.length ? start + Math.min(...posArr) : start;
+      const spanEnd = posArr.length ? start + Math.max(...posArr) + 1 : end;
+      best = { recall, specificMatched, start: spanStart, end: spanEnd };
+    }
+  }
+
+  return best;
+}
+
+function extraerItemsConCatalogo(rawText, catalogoIndex) {
+  if (!catalogoIndex || !catalogoIndex.allCodes || catalogoIndex.allCodes.length === 0) {
+    // Fallback sin catálogo
+    const items = [];
+    const vistos = new Set();
+    const codeRegex = /\b((?:AL|AN|AR|CA|CJ|DI|ES|GA|PU|RO|TO)\d{4}[A-Z0-9]{1,4})\b/g;
+    let mc;
+    while ((mc = codeRegex.exec(String(rawText || ''))) !== null) {
+      const cod = mc[1].toUpperCase();
+      if (!vistos.has(cod)) {
+        vistos.add(cod);
+        items.push({ codigo: cod });
+      }
+    }
+    return items;
+  }
+
+  const prices = extractUnitPricesFromOcr(rawText);
+  const candTokens = extraerTokensCodigoOcr(rawText);
+  const textNorm = normDescText(rawText);
+  const textWords = textNorm ? textNorm.split(' ') : [];
+
+  const acceptedByCode = new Map();
+  const acceptedDescNorms = new Set();
+  const usedSpans = [];
+
+  const registrarSpanAceptado = (descripcion) => {
+    const nd = normDescText(descripcion);
+    if (!nd) return;
+    acceptedDescNorms.add(nd);
+    // Reservar la ventana de palabras en texto_ocr para que el Paso 3 no re-asigne esas mismas palabras a otro artículo
+    const rawTokens = nd.split(' ').filter(t => t.length >= 2 && !STOP_WORDS_DESC.has(t));
+    if (rawTokens.length >= 2) {
+      const tokens = rawTokens.map(t => ({
+        word: t,
+        weight: GENERIC_WORDS_DESC.has(t) ? 0.35 : 1.0,
+        generic: GENERIC_WORDS_DESC.has(t)
+      }));
+      const totalWeight = tokens.reduce((acc, t) => acc + t.weight, 0);
+      const hit = matchDescWindow({ tokens, totalWeight }, textWords);
+      if (hit && hit.recall >= 0.55) {
+        usedSpans.push({ start: hit.start, end: hit.end });
+      }
+    }
+  };
+
+  // Paso 1: Match exacto de códigos contra catálogo
+  for (const tok of candTokens) {
+    const exact = catalogoIndex.byCode.get(tok);
+    if (exact && !acceptedByCode.has(exact.codigo)) {
+      acceptedByCode.set(exact.codigo, {
+        codigo: exact.codigo,
+        descripcion: exact.descripcion,
+        precio: exact.precio,
+        metodo: 'codigo_exacto'
+      });
+      if (exact.descripcion) registrarSpanAceptado(exact.descripcion);
+    }
+  }
+
+  // Paso 2: Match difuso de códigos OCR contra catálogo (D1->DI, S->5, B->8, E->6, &->A, etc.)
+  for (const tok of candTokens) {
+    if (catalogoIndex.byCode.has(tok)) continue;
+    let bestCode = null;
+    let bestDist = Infinity;
+    let bestBoost = 0;
+
+    for (const catCode of catalogoIndex.allCodes) {
+      if (Math.abs(catCode.length - tok.length) > 1) continue;
+      // Los primeros 2 caracteres deben coincidir o ser confusables (ej. D1 <-> DI, G4 <-> GA)
+      const prefDist = ocrLevenshtein(tok.slice(0, 2), catCode.slice(0, 2));
+      if (prefDist > 0.5) continue;
+
+      const dist = ocrLevenshtein(tok, catCode);
+      if (dist > 1.5) continue;
+
+      const entry = catalogoIndex.byCode.get(catCode);
+      let boost = 0;
+      if (entry.precio && prices.has(entry.precio)) boost += 0.35;
+
+      const effScore = dist - boost;
+      if (effScore < (bestDist - bestBoost)) {
+        bestDist = dist;
+        bestBoost = boost;
+        bestCode = catCode;
+      }
+    }
+
+    if (bestCode && (bestDist <= 1.0 || (bestDist <= 1.5 && bestBoost > 0))) {
+      if (!acceptedByCode.has(bestCode)) {
+        const entry = catalogoIndex.byCode.get(bestCode);
+        acceptedByCode.set(bestCode, {
+          codigo: entry.codigo,
+          descripcion: entry.descripcion,
+          precio: entry.precio,
+          metodo: 'codigo_ocr'
+        });
+        if (entry.descripcion) registrarSpanAceptado(entry.descripcion);
+      }
+    }
+  }
+
+  // Paso 3: Match por descripción + precio del catálogo (rescata ítems cuyos códigos fueron tachados o ilegibles)
+  const descMatches = [];
+  for (const group of catalogoIndex.descGroups) {
+    if (acceptedDescNorms.has(group.normDesc)) continue;
+    const hit = matchDescWindow(group, textWords);
+    if (!hit) continue;
+    const hasPrice = Boolean(group.precio && prices.has(group.precio));
+    const ok = (hit.recall >= 0.80 && hit.specificMatched >= 2)
+      || (hit.recall >= 0.74 && hit.specificMatched >= 1 && hasPrice && group.tokens.length >= 3);
+    if (!ok) continue;
+
+    descMatches.push({
+      group,
+      hit,
+      hasPrice,
+      score: hit.recall + (hasPrice ? 0.15 : 0) + (hit.specificMatched * 0.03)
+    });
+  }
+
+  descMatches.sort((a, b) => b.score - a.score);
+
+  for (const dm of descMatches) {
+    const { group, hit } = dm;
+    if (acceptedDescNorms.has(group.normDesc)) continue;
+    // Evitar solapar la misma frase de la factura con otro producto similar
+    const overlaps = usedSpans.some(sp => {
+      const inter = Math.min(sp.end, hit.end) - Math.max(sp.start, hit.start);
+      const minLen = Math.min(sp.end - sp.start, hit.end - hit.start);
+      return inter > 0 && (inter / Math.max(1, minLen)) >= 0.55;
+    });
+    if (overlaps) continue;
+
+    usedSpans.push({ start: hit.start, end: hit.end });
+    acceptedDescNorms.add(group.normDesc);
+
+    if (group.codigos.length === 1) {
+      const cod = group.codigos[0];
+      if (!acceptedByCode.has(cod)) {
+        acceptedByCode.set(cod, {
+          codigo: cod,
+          descripcion: group.descripcion,
+          precio: group.precio,
+          metodo: 'catalogo_desc'
+        });
+      }
+    } else {
+      // Familia con talles/medidas: buscar si algún token OCR se acerca a alguna variante de la familia
+      let bestVar = null;
+      let bestVarDist = Infinity;
+      for (const tok of candTokens) {
+        for (const cod of group.codigos) {
+          const d = ocrLevenshtein(tok, cod);
+          if (d < bestVarDist) {
+            bestVarDist = d;
+            bestVar = cod;
+          }
+        }
+      }
+      if (bestVar && bestVarDist <= 2.25 && !acceptedByCode.has(bestVar)) {
+        acceptedByCode.set(bestVar, {
+          codigo: bestVar,
+          descripcion: group.descripcion,
+          precio: group.precio,
+          metodo: 'catalogo_desc_ocr'
+        });
+      } else {
+        const pref = commonPrefix(group.codigos);
+        const famCode = pref ? `${pref}?` : group.codigos[0];
+        if (!acceptedByCode.has(famCode)) {
+          acceptedByCode.set(famCode, {
+            codigo: famCode,
+            descripcion: group.descripcion,
+            precio: group.precio,
+            metodo: 'catalogo_familia'
+          });
+        }
+      }
+    }
+  }
+
+  return Array.from(acceptedByCode.values());
+}
+
 function runOcrOnFolder(folderPath) {
   return new Promise((resolve, reject) => {
     const scriptPath = path.join(__dirname, 'extract_ocr.ps1');
@@ -93,7 +526,7 @@ function parseFechaDDMMYYYY(text) {
   return `${yyyy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
 }
 
-function parsearFacturaOcr(rawText, fileName, campanaHint) {
+function parsearFacturaOcr(rawText, fileName, campanaHint, catalogoIndex = null) {
   const text = String(rawText || '').replace(/\s+/g, ' ').trim();
   const baseSinExt = path.basename(fileName, path.extname(fileName));
 
@@ -265,18 +698,8 @@ function parsearFacturaOcr(rawText, fileName, campanaHint) {
     subtotal_semijoyas = total_pvp;
   }
 
-  // 10. Detección básica de códigos de artículos presentes en la factura
-  const items = [];
-  const codigosVistos = new Set();
-  const codeRegex = /\b((?:AL|AN|AR|CA|CJ|DI|GA|PU|RO|TO)\d{4}[A-Z0-9]{1,4})\b/g;
-  let mc;
-  while ((mc = codeRegex.exec(text)) !== null) {
-    const cod = mc[1].toUpperCase();
-    if (!codigosVistos.has(cod)) {
-      codigosVistos.add(cod);
-      items.push({ codigo: cod });
-    }
-  }
+  // 10. Detección de códigos de artículos asistida por catálogo (exacto + OCR difuso + descripción/precio)
+  const items = extraerItemsConCatalogo(text, catalogoIndex);
 
   // Si unidades_pedidas faltó en PDF (ej. "Total Unidades :" sin número), inferir por cantidad de ítems
   if (unidades_pedidas === null && items.length > 0) {
@@ -341,12 +764,27 @@ async function asegurarTablaHistorialFacturas(db) {
   `);
 }
 
+async function cargarIndiceCatalogo(db) {
+  try {
+    const r = await db.query(
+      `SELECT codigo, descripcion, precio
+       FROM pedidos.catalogo_descripcion
+       WHERE codigo IS NOT NULL AND TRIM(codigo) <> ''`
+    );
+    return construirIndiceCatalogo(r.rows);
+  } catch (err) {
+    console.warn('No se pudo cargar pedidos.catalogo_descripcion para OCR de facturas:', err.message);
+    return null;
+  }
+}
+
 async function escanearEImportarFacturas(db, facturasRootDir, campanaFiltro = '') {
   await asegurarTablaHistorialFacturas(db);
   if (!facturasRootDir || !fs.existsSync(facturasRootDir)) {
     return { ok: false, error: 'Carpeta de facturas no encontrada', procesadas: 0 };
   }
 
+  const catalogoIndex = await cargarIndiceCatalogo(db);
   const campFilterClean = String(campanaFiltro || '').trim().toUpperCase().replace(/^C/, '');
   const foldersToScan = [];
 
@@ -383,7 +821,7 @@ async function escanearEImportarFacturas(db, facturasRootDir, campanaFiltro = ''
       const relPath = `${folder.relPrefix}/${fileName}`.replace(/\\/g, '/');
       const esPdf = path.extname(fileName).toLowerCase() === '.pdf';
       const ocrEntry = ocrMap[fileName] || {};
-      const parsed = parsearFacturaOcr(ocrEntry.rawText || '', fileName, folder.campana);
+      const parsed = parsearFacturaOcr(ocrEntry.rawText || '', fileName, folder.campana, catalogoIndex);
 
       try {
         const resUp = await db.query(
@@ -418,7 +856,11 @@ async function escanearEImportarFacturas(db, facturasRootDir, campanaFiltro = ''
              ganancia_pct = COALESCE(pedidos.historial_facturas.ganancia_pct, EXCLUDED.ganancia_pct),
              ganancia_monto = COALESCE(pedidos.historial_facturas.ganancia_monto, EXCLUDED.ganancia_monto),
              total_a_pagar = COALESCE(pedidos.historial_facturas.total_a_pagar, EXCLUDED.total_a_pagar),
-             items_json = CASE WHEN jsonb_array_length(pedidos.historial_facturas.items_json) > 0 THEN pedidos.historial_facturas.items_json ELSE EXCLUDED.items_json END,
+             items_json = CASE
+               WHEN jsonb_array_length(EXCLUDED.items_json) > jsonb_array_length(pedidos.historial_facturas.items_json)
+                 THEN EXCLUDED.items_json
+               ELSE pedidos.historial_facturas.items_json
+             END,
              texto_ocr = EXCLUDED.texto_ocr,
              updated_at = NOW()
            RETURNING (xmax = 0) AS inserted`,
@@ -460,6 +902,9 @@ async function escanearEImportarFacturas(db, facturasRootDir, campanaFiltro = ''
 
 module.exports = {
   parsearFacturaOcr,
+  construirIndiceCatalogo,
+  cargarIndiceCatalogo,
+  extraerItemsConCatalogo,
   asegurarTablaHistorialFacturas,
   escanearEImportarFacturas
 };

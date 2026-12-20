@@ -1696,30 +1696,68 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     }
   }
 
-  // GET /api/resumen-actividad (solo última semana/campaña con carpeta)
+  // GET /api/resumen-actividad (última campaña que tenga Comprobantes o Pedidos)
   if (apiPath === '/api/resumen-actividad' && req.method === 'GET') {
     if (!db) {
       sendJson(503, { ok: false, error: 'Base de datos no disponible' });
       return true;
     }
     try {
-      const ultimaCampana = obtenerUltimaCampanaCarpeta();
+      const [resCampsPedidos, resCampsComprobantes] = await Promise.all([
+        db.query(
+          `SELECT DISTINCT REGEXP_REPLACE(UPPER(TRIM(campana)), '^C', '') AS campana
+           FROM pedidos.pedidos
+           WHERE estado = 'activo'
+             AND campana IS NOT NULL
+             AND TRIM(campana) <> ''`
+        ),
+        db.query(
+          `SELECT DISTINCT REGEXP_REPLACE(UPPER(TRIM(campana)), '^C', '') AS campana
+           FROM comprobantes_manuales
+           WHERE estado = 'activo'
+             AND campana IS NOT NULL
+             AND TRIM(campana) <> ''`
+        )
+      ]);
+
+      const campanasDisponibles = new Set();
+      const agregarCampana = (raw) => {
+        const clean = String(raw || '').trim().toUpperCase().replace(/^C/, '');
+        if (/^\d{4}$/.test(clean)) campanasDisponibles.add(clean);
+      };
+
+      resCampsPedidos.rows.forEach(r => agregarCampana(r.campana));
+      resCampsComprobantes.rows.forEach(r => agregarCampana(r.campana));
+      try {
+        listarArchivosGerenciaOriginal().forEach(item => agregarCampana(item.campana));
+      } catch (_) {}
+
+      const ordenadas = Array.from(campanasDisponibles).sort(compareCampanasNnAA);
+      const ultimaCampana = ordenadas[0] || obtenerUltimaCampanaCarpeta();
+
       if (!ultimaCampana) {
         sendJson(200, {
           ok: true,
           campana: null,
+          resumen_campana: {
+            campana: null,
+            personas_con_comprobantes: 0,
+            personas_con_pedidos: 0,
+            total_comprobantes: 0,
+            total_pedidos: 0
+          },
           pedidos_sin_sena: [],
           comprobantes_sin_pedido: []
         });
         return true;
       }
 
-      const [resPedidosDb, resComprobantesDb] = await Promise.all([
+      const [resPedidosDb, resComprobantesDb, resClientesSinSenaDb] = await Promise.all([
         db.query(
           `SELECT campana, nombre
            FROM pedidos.pedidos
            WHERE estado = 'activo'
-             AND REGEXP_REPLACE(UPPER(campana), '^C', '') = $1
+             AND REGEXP_REPLACE(UPPER(TRIM(campana)), '^C', '') = $1
            ORDER BY nombre ASC`,
           [ultimaCampana]
         ),
@@ -1727,10 +1765,15 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
           `SELECT id_compr_manual, campana, fecha, nombre, importe, destino
            FROM comprobantes_manuales
            WHERE estado = 'activo'
-             AND REGEXP_REPLACE(UPPER(campana), '^C', '') = $1
+             AND REGEXP_REPLACE(UPPER(TRIM(campana)), '^C', '') = $1
            ORDER BY fecha DESC NULLS LAST, nombre ASC`,
           [ultimaCampana]
-        )
+        ),
+        db.query(
+          `SELECT id, id_cliente, nro_cliente, nombre
+           FROM public.clientes_sin_sena
+           WHERE estado = 'activo'`
+        ).catch(() => ({ rows: [] }))
       ]);
 
       let pedidosCampana = resPedidosDb.rows.map(r => ({
@@ -1753,18 +1796,105 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       }
 
       const comprobantesCampana = resComprobantesDb.rows;
+      const clientesSinSena = resClientesSinSenaDb.rows || [];
 
-      const pedidosSinSena = pedidosCampana.filter(
+      const normalizarClavePersona = (nombre) => String(nombre || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toUpperCase();
+
+      const esClienteSinSena = (nombre) => {
+        const norm = normalizarClavePersona(nombre);
+        if (!norm) return false;
+        return clientesSinSena.some(ex => nombresCoinciden(norm, ex.nombre));
+      };
+
+      const personasConPedidos = new Set(
+        pedidosCampana.map(p => normalizarClavePersona(p.nombre)).filter(Boolean)
+      ).size;
+
+      const personasConComprobantes = new Set(
+        comprobantesCampana.map(c => normalizarClavePersona(c.nombre)).filter(Boolean)
+      ).size;
+
+      const pedidosSinComprobanteTodos = pedidosCampana.filter(
         p => !comprobantesCampana.some(c => nombresCoinciden(p.nombre, c.nombre))
       );
+
+      const excluidosSinSena = [];
+      const pedidosSinSena = [];
+      for (const p of pedidosSinComprobanteTodos) {
+        if (esClienteSinSena(p.nombre)) {
+          excluidosSinSena.push(p.nombre);
+        } else {
+          pedidosSinSena.push(p);
+        }
+      }
 
       const comprobantesSinPedido = comprobantesCampana.filter(
         c => !pedidosCampana.some(p => nombresCoinciden(c.nombre, p.nombre))
       );
 
+      // Agrupado por persona para el detalle de diferencias
+      const mapPedSinComp = new Map();
+      for (const p of pedidosSinSena) {
+        const key = normalizarClavePersona(p.nombre);
+        if (!key) continue;
+        if (!mapPedSinComp.has(key)) {
+          mapPedSinComp.set(key, {
+            nombre: p.nombre,
+            campana: p.campana,
+            cantidad_pedidos: 1
+          });
+        } else {
+          mapPedSinComp.get(key).cantidad_pedidos += 1;
+        }
+      }
+      const personasPedidoSinComprobante = Array.from(mapPedSinComp.values())
+        .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+
+      const mapCompSinPed = new Map();
+      for (const c of comprobantesSinPedido) {
+        const key = normalizarClavePersona(c.nombre);
+        if (!key) continue;
+        const imp = Number(c.importe) || 0;
+        if (!mapCompSinPed.has(key)) {
+          mapCompSinPed.set(key, {
+            nombre: c.nombre,
+            campana: c.campana,
+            cantidad_comprobantes: 1,
+            importe_total: imp,
+            destinos: c.destino ? [c.destino] : []
+          });
+        } else {
+          const item = mapCompSinPed.get(key);
+          item.cantidad_comprobantes += 1;
+          item.importe_total += imp;
+          if (c.destino && !item.destinos.includes(c.destino)) {
+            item.destinos.push(c.destino);
+          }
+        }
+      }
+      const personasComprobanteSinPedido = Array.from(mapCompSinPed.values())
+        .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+
       sendJson(200, {
         ok: true,
         campana: ultimaCampana,
+        resumen_campana: {
+          campana: ultimaCampana,
+          personas_con_comprobantes: personasConComprobantes,
+          personas_con_pedidos: personasConPedidos,
+          total_comprobantes: comprobantesCampana.length,
+          total_pedidos: pedidosCampana.length
+        },
+        diferencias: {
+          personas_con_pedido_sin_comprobante: personasPedidoSinComprobante,
+          personas_con_comprobante_sin_pedido: personasComprobanteSinPedido,
+          excluidos_sin_sena: Array.from(new Set(excluidosSinSena))
+        },
         pedidos_sin_sena: pedidosSinSena,
         comprobantes_sin_pedido: comprobantesSinPedido
       });
@@ -1772,6 +1902,86 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     } catch (err) {
       console.warn('Error consultando resumen de actividad:', err.message);
       sendJson(500, { ok: false, error: 'Error al consultar resumen de actividad' });
+      return true;
+    }
+  }
+
+  // GET /api/clientes-sin-sena
+  if (apiPath === '/api/clientes-sin-sena' && req.method === 'GET') {
+    if (!db) {
+      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+      return true;
+    }
+    try {
+      const r = await db.query(
+        `SELECT id, id_cliente, nro_cliente, nombre, observaciones, estado, created_at
+         FROM public.clientes_sin_sena
+         WHERE estado = 'activo'
+         ORDER BY nombre ASC`
+      );
+      sendJson(200, { ok: true, clientes: r.rows });
+      return true;
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+      return true;
+    }
+  }
+
+  // POST /api/clientes-sin-sena
+  if (apiPath === '/api/clientes-sin-sena' && req.method === 'POST') {
+    if (!db) {
+      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+      return true;
+    }
+    try {
+      const body = await parseJsonBody(req);
+      const nombre = String(body.nombre || '').trim().toUpperCase();
+      if (!nombre) {
+        sendJson(400, { ok: false, error: 'El nombre es obligatorio.' });
+        return true;
+      }
+      const idCliente = body.id_cliente ? Number(body.id_cliente) : null;
+      const nroCliente = body.nro_cliente ? Number(body.nro_cliente) : null;
+      const observaciones = body.observaciones ? String(body.observaciones).trim() : null;
+      const r = await db.query(
+        `INSERT INTO public.clientes_sin_sena (id_cliente, nro_cliente, nombre, observaciones, estado)
+         VALUES ($1, $2, $3, $4, 'activo')
+         RETURNING id, id_cliente, nro_cliente, nombre, observaciones, estado`,
+        [idCliente, nroCliente, nombre, observaciones]
+      );
+      sendJson(201, { ok: true, cliente: r.rows[0] });
+      return true;
+    } catch (err) {
+      if (err.code === '23505') {
+        sendJson(409, { ok: false, error: 'Ese cliente ya está en clientes_sin_sena.' });
+        return true;
+      }
+      sendJson(500, { ok: false, error: err.message });
+      return true;
+    }
+  }
+
+  // DELETE /api/clientes-sin-sena/:id (borrado lógico)
+  const matchDelSinSena = apiPath.match(/^\/api\/clientes-sin-sena\/(\d+)$/);
+  if (matchDelSinSena && req.method === 'DELETE') {
+    if (!db) {
+      sendJson(503, { ok: false, error: 'Base de datos no disponible' });
+      return true;
+    }
+    try {
+      const id = Number(matchDelSinSena[1]);
+      const r = await db.query(
+        `UPDATE public.clientes_sin_sena SET estado = 'inactivo' WHERE id = $1 RETURNING id, nombre`,
+        [id]
+      );
+      if (r.rowCount === 0) {
+        sendJson(404, { ok: false, error: 'Registro no encontrado.' });
+        return true;
+      }
+      sendJson(200, { ok: true, desactivado: r.rows[0] });
+      return true;
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
       return true;
     }
   }
@@ -5420,9 +5630,8 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       // Construir lista de nombres conocidos del cliente para mejorar el matching de comprobantes y envíos
       const nombresRef = new Set();
       if (nombreConsulta) nombresRef.add(nombreConsulta);
-      if (clienteBase) {
-        const nomBase = `${clienteBase.apellido || ''} ${clienteBase.nombre || ''}`.trim();
-        if (nomBase) nombresRef.add(nomBase);
+      if (clienteLocal && clienteLocal.nombre) {
+        nombresRef.add(String(clienteLocal.nombre).trim());
       }
       for (const cObj of campanasMap.values()) {
         for (const p of cObj.pedidos) {
