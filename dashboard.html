@@ -11,6 +11,7 @@
 
   <link rel="stylesheet" href="../styles/base.css?v=20261216a" />
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<script src="../styles/lider-format.js?v=20261228a"></script>
   <style>
     .dash-wrap {
       max-width: 1460px;
@@ -1220,7 +1221,7 @@
             <tr class="${trClass}">
               <td><strong>${esc(it.campana)}</strong></td>
               <td>${esc(fmtFecha(it.fecha))}</td>
-              <td>${esc(it.lider)}</td>
+              <td title="${esc(it.lider)}">${esc(window.pncaLiderCorto ? window.pncaLiderCorto(it.lider) : it.lider)}</td>
               <td title="${esc(it.archivo)}">${esc(it.cliente)}</td>
               <td>
                 <select class="dest-select ${destCls}" data-act="dest" data-uid="${esc(it.uid)}">

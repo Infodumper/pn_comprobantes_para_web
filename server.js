@@ -61,14 +61,14 @@ const server = http.createServer(async (req, res) => {
   const pathname = parsedUrl.pathname;
 
   // Redirigir accesos con prefijo de carpeta a la raíz
-  if (pathname === '/comprobantes_v2' || pathname === '/comprobantes_v2/' || pathname === '/comprobantes_para_web' || pathname === '/comprobantes_para_web/') {
+  if (pathname === '/comprobantes_v2' || pathname === '/comprobantes_v2/') {
     res.writeHead(302, { 'Location': '/' + (parsedUrl.search || '') });
     res.end();
     return;
   }
 
   // Delegar todas las rutas /api/* a api.js con hot-reload basado en mtimeMs
-  if (pathname.startsWith('/api/') || pathname.startsWith('/comprobantes_v2/api/') || pathname.startsWith('/comprobantes_para_web/api/')) {
+  if (pathname.startsWith('/api/') || pathname.startsWith('/comprobantes_v2/api/')) {
     try {
       const activeApi = getActiveApi();
       const handled = await activeApi.handleApiRequest(req, res, pathname, parsedUrl);
@@ -87,7 +87,6 @@ const server = http.createServer(async (req, res) => {
   let cleanPath = decodeURIComponent(pathname);
   cleanPath = cleanPath.replace(/^\/PNCA2027\/Comprobantes(\/|$)/i, '/');
   cleanPath = cleanPath.replace(/^\/comprobantes_v2(\/|$)/, '/');
-  cleanPath = cleanPath.replace(/^\/comprobantes_para_web(\/|$)/, '/');
   if (cleanPath === '' || cleanPath === '/') {
     cleanPath = '/index.html';
   }

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,500;0,600;0,700;1,600&family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
 
-  <link rel="stylesheet" href="../styles/base.css?v=20261215a" />
+  <link rel="stylesheet" href="../styles/base.css?v=20261222a" />
   <style>
     .page-wrap {
       max-width: 1400px;
@@ -247,11 +247,16 @@
     </div>
   </div>
 
+  <script src="../styles/campana-multiselect.js?v=20261220a"></script>
+<script src="../styles/lider-format.js?v=20261228a"></script>
   <script>
     (function () {
       const apiBase = `${window.location.protocol}//${window.location.hostname}:8086`;
 
       const selCampana = document.getElementById('cc-campana');
+      if (window.PncaMultiSelect) {
+        window.PncaMultiSelect.enhance(selCampana, { labelAll: 'Todas las campañas' });
+      }
       const selCruce = document.getElementById('cc-cruce');
       const inputQ = document.getElementById('cc-q');
       const summaryEl = document.getElementById('cc-summary');
@@ -377,7 +382,7 @@
             <td>${esc(r.para)}</td>
             <td class="num"><strong>${esc(fmtMoney.format(r.monto))}</strong></td>
             <td>${badgeCruce(r.estado_cruce, r.fecha_comprobante)}</td>
-            <td>${r.lider ? esc(r.lider) : '<span class="cc-muted">—</span>'}</td>
+            <td title="${esc(r.lider || '')}">${r.lider ? esc(window.pncaLiderCorto ? window.pncaLiderCorto(r.lider) : r.lider) : '<span class="cc-muted">—</span>'}</td>
             <td>${r.cliente ? esc(r.cliente) : '<span class="cc-muted">—</span>'}</td>
             <td class="cc-muted">${esc(r.archivo_origen)}</td>
           </tr>
@@ -392,7 +397,8 @@
         statusEl.textContent = 'Cargando cuenta corriente...';
         tableWrap.hidden = true;
         try {
-          const camp = selCampana.value || 'todas';
+          const selCamps = window.PncaMultiSelect ? window.PncaMultiSelect.getSelected(selCampana) : [];
+          const camp = selCamps.length ? selCamps.join(',') : 'todas';
           const url = `${apiBase}/api/cta-cte-perlanegra?campana=${encodeURIComponent(camp)}`;
           const res = await fetch(url);
           const data = await res.json();
@@ -430,7 +436,8 @@
           return;
         }
         try {
-          const camp = selCampana.value || 'todas';
+          const selCampsExp = window.PncaMultiSelect ? window.PncaMultiSelect.getSelected(selCampana) : [];
+          const camp = selCampsExp.length ? selCampsExp.join('_') : 'todas';
           const fechaIso = new Date().toISOString().slice(0, 10);
           const filas = [
             ['Campaña', 'Fecha', 'Forma (Para)', 'Monto', 'Cruce', 'Líder', 'Cliente', 'Archivo'],

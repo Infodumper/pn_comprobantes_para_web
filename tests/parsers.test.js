@@ -123,18 +123,19 @@ test('Destinatario No Empresa se identifica correctamente', () => {
 
 test('parseReceiptFilename, parseFilenameDetails y getLeaderFromSubfolder', () => {
   assert.deepEqual(parseReceiptFilename('1126 12000 DIZ VALERIA.jpeg'), {
-    campana: 'C1126',
+    campana: '1126',
     monto: '12000',
     clienteOReferencia: 'DIZ VALERIA'
   });
 
   assert.deepEqual(parseFilenameDetails('C1026 6.500 soto.jpeg'), {
-    campana: 'C1026',
+    campana: '1026',
     importe: 6500,
     revendedor: 'SOTO'
   });
 
   assert.equal(getLeaderFromSubfolder('C1126 TORRES/1126 12000 DIZ VALERIA.jpeg'), 'TORRES');
+  assert.equal(getLeaderFromSubfolder('1226 TORRES/1226 12000 DIZ VALERIA.jpeg'), 'TORRES');
   assert.equal(getLeaderFromSubfolder('1126 12000 DIZ VALERIA.jpeg'), 'ESTEVEZ PAOLA');
 });
 

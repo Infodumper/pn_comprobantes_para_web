@@ -74,6 +74,10 @@ export async function setupManualModule() {
   // Filtros
   const filtroCampana = document.getElementById("filtro-manual-campana");
   const filtroLider = document.getElementById("filtro-manual-lider");
+  if (window.PncaMultiSelect) {
+    if (filtroCampana) window.PncaMultiSelect.enhance(filtroCampana, { labelAll: "Todas las campañas" });
+    if (filtroLider) window.PncaMultiSelect.enhance(filtroLider, { labelAll: "Todos los líderes", labelUnit: "líderes", maxInlineLabels: 1 });
+  }
   const filtroDestino = document.getElementById("filtro-manual-destino");
   const filtroArchivo = document.getElementById("filtro-manual-archivo");
   const filtroEstado = document.getElementById("filtro-manual-estado");
@@ -462,6 +466,7 @@ export async function setupManualModule() {
   if (filtroCampana) {
     filtroCampana.addEventListener("change", (e) => {
       manualState.filtros.campana = e.target.value;
+      actualizarFiltroLideresManual();
       renderTablaManual();
     });
   }
@@ -547,8 +552,10 @@ export async function setupManualModule() {
   // 4.1 Botón Exportar Excel con filtros y orden activo
   if (btnExportarExcel) {
     btnExportarExcel.addEventListener("click", () => {
-      const campana = (filtroCampana ? filtroCampana.value : manualState.filtros.campana) || "todas";
-      const lider = (filtroLider ? filtroLider.value : manualState.filtros.lider) || "todos";
+      const selCamps = window.PncaMultiSelect ? window.PncaMultiSelect.getSelected("filtro-manual-campana") : [];
+      const selLids = window.PncaMultiSelect ? window.PncaMultiSelect.getSelected("filtro-manual-lider") : [];
+      const campana = selCamps.length > 0 ? selCamps.join(",") : ((filtroCampana ? filtroCampana.value : manualState.filtros.campana) || "todas");
+      const lider = selLids.length > 0 ? selLids.join(",") : ((filtroLider ? filtroLider.value : manualState.filtros.lider) || "todos");
       const destino = (filtroDestino ? filtroDestino.value : manualState.filtros.destino) || "todos";
       const archivo = (filtroArchivo ? filtroArchivo.value : manualState.filtros.archivo) || "todos";
       const estado = (filtroEstado ? filtroEstado.value : manualState.filtros.estado) || "todos";
@@ -703,19 +710,38 @@ function actualizarFiltrosSelectores() {
     if (campanasUnicas.includes(actualVal)) selCamp.value = actualVal;
   }
 
-  // 2. Selector de Líderes
+  // 2. Selector de Líderes (acotado a las campañas seleccionadas)
+  actualizarFiltroLideresManual();
+}
+
+function actualizarFiltroLideresManual() {
   const selLider = document.getElementById("filtro-manual-lider");
-  if (selLider) {
-    const lideresUnicos = Array.from(new Set([
-      ...manualState.lideres.map((l) => l.nombre),
-      ...manualState.registros.map((r) => r.lider).filter(Boolean)
-    ])).sort();
-    const actualVal = selLider.value;
-    selLider.innerHTML = `
-      <option value="todos">Todos los Líderes</option>
-      ${lideresUnicos.map((l) => `<option value="${escaparHtml(l)}">${escaparHtml(l)}</option>`).join("")}
-    `;
-    if (lideresUnicos.includes(actualVal)) selLider.value = actualVal;
+  if (!selLider) return;
+
+  const prevLids = window.PncaMultiSelect
+    ? window.PncaMultiSelect.getSelected(selLider)
+    : (selLider.value && selLider.value !== "todos" ? [selLider.value] : []);
+
+  const base = window.PncaMultiSelect
+    ? manualState.registros.filter((r) => window.PncaMultiSelect.matches("filtro-manual-campana", r.campana))
+    : (manualState.filtros.campana && manualState.filtros.campana !== "todas"
+        ? manualState.registros.filter((r) => r.campana === manualState.filtros.campana)
+        : manualState.registros);
+
+  const lideresUnicos = Array.from(new Set(
+    base.map((r) => r.lider).filter(Boolean)
+  )).sort((a, b) => a.localeCompare(b, "es"));
+
+  selLider.innerHTML = `
+    <option value="todos">Todos los Líderes</option>
+    ${lideresUnicos.map((l) => `<option value="${escaparHtml(l)}">${escaparHtml(l)}</option>`).join("")}
+  `;
+
+  const validos = prevLids.filter((l) => lideresUnicos.includes(l));
+  if (window.PncaMultiSelect) {
+    window.PncaMultiSelect.setSelected(selLider, validos, true);
+  } else {
+    selLider.value = validos[0] || "todos";
   }
 }
 
@@ -756,8 +782,14 @@ function renderTablaManual() {
   // Filtrado
   const f = manualState.filtros;
   let filtrados = manualState.registros.filter((r) => {
-    if (f.campana !== "todas" && r.campana !== f.campana) return false;
-    if (f.lider !== "todos" && r.lider !== f.lider) return false;
+    if (window.PncaMultiSelect) {
+      if (!window.PncaMultiSelect.matches("filtro-manual-campana", r.campana)) return false;
+      const selLids = window.PncaMultiSelect.getSelected("filtro-manual-lider");
+      if (selLids.length > 0 && !selLids.includes(r.lider)) return false;
+    } else {
+      if (f.campana !== "todas" && r.campana !== f.campana) return false;
+      if (f.lider !== "todos" && r.lider !== f.lider) return false;
+    }
     if (f.destino !== "todos" && r.destino !== f.destino) return false;
     if (f.archivo === "sin_archivo" && r.tieneArchivo) return false;
     if (f.archivo === "con_archivo" && !r.tieneArchivo) return false;
@@ -852,7 +884,7 @@ function renderTablaManual() {
       <tr class="${rowClass}">
         <td style="white-space: nowrap;"><strong>${escaparHtml(formatearFechaCorta(r.fecha))}</strong></td>
         <td><span class="badge badge--accent">${escaparHtml(r.campana)}</span></td>
-        <td>${escaparHtml(r.lider || "ESTEVEZ PAOLA")}</td>
+        <td title="${escaparHtml(r.lider || "ESTEVEZ PAOLA")}">${escaparHtml(window.pncaLiderCorto ? window.pncaLiderCorto(r.lider || "ESTEVEZ PAOLA") : (r.lider || "ESTEVEZ PAOLA"))}</td>
         <td>${nombreHtml}</td>
         <td>
           <span class="${badgeClass}">

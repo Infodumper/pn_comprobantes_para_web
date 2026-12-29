@@ -226,7 +226,85 @@ window.switchView = switchView;
 /* -------------------------------------------------------------
    2. MÓDULO DE CONSULTA Y VISUALIZACIÓN DE COMPROBANTES
    ------------------------------------------------------------- */
+function guardarCacheConsultaAcreditados(dni, clientName, comprobantes) {
+  if (!dni || !Array.isArray(comprobantes)) return;
+  try {
+    localStorage.setItem(
+      STORAGE_KEY_CACHE,
+      JSON.stringify({
+        dni: String(dni),
+        clientName: String(clientName || "Cliente Registrado").trim(),
+        savedAt: Date.now(),
+        comprobantes
+      })
+    );
+  } catch (err) {
+    console.warn("No se pudo guardar el caché de comprobantes acreditados en localStorage:", err);
+  }
+}
+
+function restaurarUltimaConsultaLocal() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_CACHE);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.dni || !Array.isArray(parsed.comprobantes)) {
+      return false;
+    }
+
+    const dni = String(parsed.dni);
+    const clientName = String(parsed.clientName || "Cliente Registrado").trim();
+    const comprobantes = parsed.comprobantes;
+
+    comprobantes.forEach((item) => {
+      if (!item._campana) item._campana = extraerCampanaDeItem(item);
+      if (typeof item._lider !== "string") item._lider = item.lider || "";
+    });
+
+    state.currentDni = dni;
+    state.clientName = clientName;
+    state.comprobantes = comprobantes;
+
+    if (dom.inputDniConsulta) {
+      dom.inputDniConsulta.value = dni;
+      if (dom.btnClearDni) dom.btnClearDni.hidden = false;
+      if (dom.btnConsultarBajar) dom.btnConsultarBajar.disabled = !dniEsConsultable(normalizarDni(dni));
+    }
+
+    actualizarSelectorCampanas(state.comprobantes);
+
+    if (state.comprobantes.length === 0) {
+      return false;
+    }
+
+    renderResultados(state.clientName, dni, state.comprobantes);
+
+    let fechaTxt = "";
+    if (parsed.savedAt) {
+      const d = new Date(parsed.savedAt);
+      if (!Number.isNaN(d.getTime())) {
+        const dd = String(d.getDate()).padStart(2, "0");
+        const mm = String(d.getMonth() + 1).padStart(2, "0");
+        const hh = String(d.getHours()).padStart(2, "0");
+        const mi = String(d.getMinutes()).padStart(2, "0");
+        fechaTxt = ` (${dd}/${mm} ${hh}:${mi})`;
+      }
+    }
+    mostrarAlertaConsulta(
+      `Mostrando últimos datos guardados${fechaTxt}: ${state.comprobantes.length} comprobante(s) de ${state.clientName}. Presioná "Consultar Comprobantes" para actualizar.`,
+      "info"
+    );
+    return true;
+  } catch (err) {
+    console.warn("No se pudo restaurar la última consulta de acreditados desde localStorage:", err);
+    return false;
+  }
+}
+
 function setupConsultaModule() {
+  // Restaurar inmediatamente la última consulta guardada para evitar pantalla vacía
+  restaurarUltimaConsultaLocal();
+
   dom.inputDniConsulta.addEventListener("input", () => {
     const raw = dom.inputDniConsulta.value;
     dom.btnClearDni.hidden = !raw;
@@ -259,8 +337,13 @@ function setupConsultaModule() {
   });
 
   if (dom.filtroCampanaResultados) {
-    dom.filtroCampanaResultados.addEventListener("change", (e) => {
-      seleccionarFiltroCampana(e.target.value);
+    if (window.PncaMultiSelect) {
+      window.PncaMultiSelect.enhance(dom.filtroCampanaResultados, { labelAll: "Todas las campañas" });
+    }
+    dom.filtroCampanaResultados.addEventListener("change", () => {
+      const sel = window.PncaMultiSelect ? window.PncaMultiSelect.getSelected(dom.filtroCampanaResultados) : [];
+      state.filtroCampanaResultados = sel.length ? sel.join(",") : "todas";
+      filtrarYRenderizarResultados();
     });
   }
 
@@ -335,6 +418,7 @@ async function ejecutarConsultaComprobantes(dni) {
 
     guardarDniReciente(dni, state.clientName);
     renderRecentDnis();
+    guardarCacheConsultaAcreditados(dni, state.clientName, state.comprobantes);
 
     if (state.comprobantes.length === 0) {
       mostrarAlertaConsulta(`Cliente "${state.clientName}" encontrado, pero aún no tiene comprobantes registrados.`, "info");
@@ -379,16 +463,19 @@ function renderResultados(nombre, dni, comprobantes) {
 
 function filtrarYRenderizarResultados() {
   const query = normalizarTexto(dom.filtroTexto.value);
-  const campFiltro = state.filtroCampanaResultados || "todas";
+  const selCamps = (window.PncaMultiSelect && dom.filtroCampanaResultados)
+    ? window.PncaMultiSelect.getSelected(dom.filtroCampanaResultados)
+    : (state.filtroCampanaResultados && state.filtroCampanaResultados !== "todas" ? [state.filtroCampanaResultados] : []);
+  const campFiltro = selCamps.length ? selCamps.join(",") : "todas";
 
   const filtrados = state.comprobantes.filter((item) => {
-    // 1. Filtro por Campaña
-    if (campFiltro !== "todas") {
-      if (campFiltro === "sin_campana") {
-        if (item._campana) return false;
-      } else {
-        if (item._campana !== campFiltro) return false;
-      }
+    // 1. Filtro por Campaña (multi-selección)
+    if (selCamps.length > 0) {
+      const okCamp = selCamps.some((cf) => {
+        if (cf === "sin_campana") return !item._campana;
+        return item._campana === cf;
+      });
+      if (!okCamp) return false;
     }
 
     // 2. Filtro por Texto libre (archivo, campaña, líder, tipo, fecha, monto)
@@ -473,7 +560,7 @@ function renderTarjetaComprobante(item) {
         <div class="receipt-card__top">
           <h4 class="receipt-card__title">${escaparHtml(item.nombreArchivo || "Comprobante de Pago")}</h4>
           <div class="receipt-card__badges">
-            ${campana ? `<span class="badge badge--campana">${escaparHtml(campana)}</span>` : ""}
+            ${campana ? `<span class="badge badge--campana"${item._campanaOriginal ? ` title="${escaparAtributo(`Corregida desde ${item._campanaOriginal} según fecha de ingreso`)}"` : ""}>${escaparHtml(campana)}${item._campanaOriginal ? " *" : ""}</span>` : ""}
             <span class="badge badge--accent">${escaparHtml(tipo)}</span>
           </div>
         </div>
@@ -526,7 +613,7 @@ function renderVistaTabla(comprobantes) {
     return `
       <tr>
         <td><strong>${escaparHtml(fecha)}</strong></td>
-        <td>${campana ? `<span class="badge badge--campana">${escaparHtml(campana)}</span>` : `<span style="color:var(--gris-medio);">—</span>`}</td>
+        <td>${campana ? `<span class="badge badge--campana"${item._campanaOriginal ? ` title="${escaparAtributo(`Corregida desde ${item._campanaOriginal} según fecha de ingreso`)}"` : ""}>${escaparHtml(campana)}${item._campanaOriginal ? " *" : ""}</span>` : `<span style="color:var(--gris-medio);">—</span>`}</td>
         <td>${lider ? escaparHtml(lider) : `<span style="color:var(--gris-medio);">—</span>`}</td>
         <td>${escaparHtml(item.nombreArchivo || "Comprobante")}</td>
         <td><span class="badge badge--accent">${escaparHtml(item.tipo || "Transferencia")}</span></td>
@@ -546,14 +633,44 @@ function renderVistaTabla(comprobantes) {
 /* -------------------------------------------------------------
    HELPERS DE FILTRADO POR CAMPAÑA EN CONSULTA
    ------------------------------------------------------------- */
+function normalizarAnioCampanaPorFecha(campana, item, nombreArchivo) {
+  const m = String(campana || "").match(/^C(\d{2})(\d{2})$/i);
+  if (!m) return { campana, original: "" };
+
+  const numCamp = m[1];
+  const anioCamp = 2000 + parseInt(m[2], 10);
+
+  let anioReal = null;
+  const fStr = String(item?.fecha || "").trim();
+  const mfIso = fStr.match(/^(\d{4})[\/\-]\d{1,2}[\/\-]\d{1,2}/);
+  const mfLat = fStr.match(/^\d{1,2}[\/\-]\d{1,2}[\/\-](\d{4})/);
+  const mfNom = String(nombreArchivo || "").match(/^(\d{4})-\d{2}-\d{2}[-_]/);
+  if (mfIso) anioReal = parseInt(mfIso[1], 10);
+  else if (mfLat) anioReal = parseInt(mfLat[1], 10);
+  else if (mfNom) anioReal = parseInt(mfNom[1], 10);
+
+  // Si el año del código se desvía en más de 1 año del ingreso (ej: 1229 en 2026 -> C1226)
+  if (anioReal && Math.abs(anioCamp - anioReal) > 1) {
+    const aa = String(anioReal % 100).padStart(2, "0");
+    return { campana: `C${numCamp}${aa}`, original: campana.toUpperCase() };
+  }
+  return { campana, original: "" };
+}
+
 function extraerCampanaDeItem(item) {
   if (!item) return "";
+  const nombre = item.nombreArchivo || item.nombre || "";
+  const aplicarCorreccion = (raw) => {
+    const res = normalizarAnioCampanaPorFecha(raw, item, nombre);
+    item._campanaOriginal = res.original;
+    return res.campana;
+  };
+
   if (item.campana && typeof item.campana === "string" && item.campana.trim()) {
     let c = item.campana.trim().toUpperCase();
     if (!c.startsWith("C") && /^\d{4}$/.test(c)) c = "C" + c;
-    return c;
+    return aplicarCorreccion(c);
   }
-  const nombre = item.nombreArchivo || item.nombre || "";
   if (!nombre) return "";
 
   // 1. Quitar timestamp y nombre de cliente inicial si existe (ej: 2026-11-24_09-56_ESTEVEZ-PAOLA-ADRIANA_)
@@ -561,22 +678,23 @@ function extraerCampanaDeItem(item) {
 
   // 2. Buscar patrón de campaña en el resto del nombre
   const m1 = sinPrefijo.match(/\b(C\d{4})\b/i);
-  if (m1) return m1[1].toUpperCase();
+  if (m1) return aplicarCorreccion(m1[1].toUpperCase());
 
   const m2 = sinPrefijo.match(/^(?:C)?(\d{4})[_\s-]/i);
-  if (m2) return "C" + m2[1];
+  if (m2) return aplicarCorreccion("C" + m2[1]);
 
   const m3 = sinPrefijo.match(/[_\s-](?:C)?(\d{4})[_\s-]/i);
-  if (m3) return "C" + m3[1];
+  if (m3) return aplicarCorreccion("C" + m3[1]);
 
   // 3. Fallback sobre el nombre completo
   const m4 = String(nombre).match(/_(C?\d{4})[_-]/i);
   if (m4) {
     let c = m4[1].toUpperCase();
     if (!c.startsWith("C")) c = "C" + c;
-    return c;
+    return aplicarCorreccion(c);
   }
 
+  item._campanaOriginal = "";
   return "";
 }
 
@@ -657,8 +775,12 @@ function actualizarSelectorCampanas(comprobantes) {
 
 function seleccionarFiltroCampana(valor) {
   state.filtroCampanaResultados = valor;
-  if (dom.filtroCampanaResultados && dom.filtroCampanaResultados.value !== valor) {
-    dom.filtroCampanaResultados.value = valor;
+  if (dom.filtroCampanaResultados) {
+    if (window.PncaMultiSelect) {
+      window.PncaMultiSelect.setSelected(dom.filtroCampanaResultados, valor && valor !== "todas" ? [valor] : [], true);
+    } else if (dom.filtroCampanaResultados.value !== valor) {
+      dom.filtroCampanaResultados.value = valor;
+    }
   }
   if (dom.quickCampanasBar) {
     dom.quickCampanasBar.querySelectorAll(".campana-pill").forEach((btn) => {
@@ -1812,8 +1934,8 @@ function renderTablaArchivosCampana() {
           <div style="font-weight: 500;">${escaparHtml(item.cliente || "—")}</div>
           ${item.monto ? `<div class="receipt-amount">$ ${escaparHtml(item.monto)}</div>` : ""}
         </td>
-        <td class="text-center" style="font-size: 0.83rem; color: #334155; width: 110px;">
-          ${escaparHtml(item.lider || "—")}
+        <td class="text-center" style="font-size: 0.83rem; color: #334155; width: 110px;" title="${escaparHtml(item.lider || '')}">
+          ${escaparHtml(item.lider ? (window.pncaLiderCorto ? window.pncaLiderCorto(item.lider) : item.lider) : "—")}
         </td>
         <td class="text-center" style="width: 64px;">
           <div class="receipt-thumb-wrap">
@@ -2298,7 +2420,7 @@ window.abrirFichaComprobante = function(nombreArchivo) {
             row('Archivo', escaparHtml(item.nombre)) +
             row('Ruta Relativa', escaparHtml(item.rutaRelativa || '—')) +
             row('Estado', escaparHtml(item.estado || 'PENDIENTE')) +
-            row('Líder', escaparHtml(item.lider || '—')) +
+            row('Líder', escaparHtml(item.lider ? (window.pncaLiderCorto ? window.pncaLiderCorto(item.lider) : item.lider) : '—')) +
             row('Cliente (Archivo)', escaparHtml(item.cliente || '—')) +
             row('Importe (Archivo)', item.monto != null ? '$ ' + escaparHtml(String(item.monto)) : '—') +
             row('Importe (OCR)', item.montoDoc != null ? '$ ' + escaparHtml(String(item.montoDoc)) : '—') +

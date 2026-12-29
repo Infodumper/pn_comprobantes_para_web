@@ -5,6 +5,7 @@
   "dependencies": {
     "mysql2": "^3.26.0",
     "pdf-parse": "^2.4.5",
+    "pdfkit": "^0.21.0",
     "pg": "^8.23.1",
     "xlsx": "^0.18.5"
   }

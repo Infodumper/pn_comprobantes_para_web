@@ -7,7 +7,7 @@ Este documento detalla la arquitectura técnica, el modelo relacional en Postgre
 
 ## 1. Arquitectura General del Sistema
 
-**Comprobantes v2** corre de forma independiente y en paralelo con la versión de producción (`comprobantes_para_web`), sin interferencia de puertos ni de datos:
+**Comprobantes v2** corre integrado al portal PNCA2027 sobre Node.js (`:8086`) y PostgreSQL (`:5433`):
 
 ```
 [ Navegador Web (Local o Red LAN 192.168.0.9) ]
@@ -35,9 +35,8 @@ Este documento detalla la arquitectura técnica, el modelo relacional en Postgre
 ```
 
 ### 1.1 Convivencia de Servidores en Windows 11
-* **Puerto `80`**: Apache (`C:\xampp\apache`, DocumentRoot `C:\TGPN`). Sirve estáticos en la LAN (`http://192.168.0.9/comprobantes_v2/`). Incluye [.htaccess](file:///c:/TGPN/comprobantes_v2/.htaccess) con `Cache-Control: no-cache, no-store, must-revalidate` para `.html`, `.js` y `.css`.
-* **Puerto `8085`**: `C:\TGPN\comprobantes_para_web\server.js` (producción v1, sin PostgreSQL).
-* **Puerto `8086`**: `C:\TGPN\comprobantes_v2\server.js` (v2 con PostgreSQL y exportación `.xlsx`).
+* **Puerto `80`**: Apache (`C:\xampp\apache`, DocumentRoot `C:\TGPN`). Sirve estáticos en la LAN (`http://192.168.0.9/PNCA2027/`). Incluye `.htaccess` con `Cache-Control: no-cache, no-store, must-revalidate` para `.html`, `.js` y `.css`.
+* **Puerto `8086`**: `C:\TGPN\PNCA2027\Comprobantes\server.js` (API única con PostgreSQL y exportación `.xlsx`).
 * **Puerto `8000`**: `C:\TGPN\minipedido` (Uvicorn/FastAPI).
 
 ---
@@ -76,12 +75,9 @@ El arranque automático ejecuta `C:\Users\Administrador\AppData\Roaming\Microsof
 Set WshShell = CreateObject("WScript.Shell")
 
 WshShell.CurrentDirectory = "C:\TGPN\minipedido"
-WshShell.Run "python -m uvicorn main:app --host 127.0.0.1 --port 8000", 0, False
+WshShell.Run "python -m uvicorn main:app --host 0.0.0.0 --port 8000", 0, False
 
-WshShell.CurrentDirectory = "C:\TGPN\comprobantes_para_web"
-WshShell.Run "node server.js", 0, False
-
-WshShell.CurrentDirectory = "C:\TGPN\comprobantes_v2"
+WshShell.CurrentDirectory = "C:\TGPN\PNCA2027\Comprobantes"
 WshShell.Run "node server.js", 0, False
 ```
 
@@ -252,9 +248,9 @@ En `GET /api/registros-manuales`, `POST /api/registros-manuales` y `GET /api/exp
 
 ## 10. Diagnóstico y Comandos de Mantenimiento
 
-### Verificar servidores activos (v1 en `8085` y v2 en `8086`)
+### Verificar servidores activos (`:8000` y `:8086`)
 ```powershell
-Get-NetTCPConnection -LocalPort 8085,8086 -State Listen | Select-Object LocalAddress, LocalPort, State, OwningProcess
+Get-NetTCPConnection -LocalPort 8000,8086 -State Listen | Select-Object LocalAddress, LocalPort, State, OwningProcess
 ```
 
 ### Sincronizar manualmente una campaña hacia PostgreSQL (`comprobantes_carpeta` + `comprobantes_ocr` + `comprobantes_portal`)
@@ -515,3 +511,11 @@ Para impedir físicamente la duplicación tanto de archivos en `comprobantes_car
 - `GET /api/borradores/producto`: Obtiene un producto por `codigo`.
 - `POST /api/borradores`: Crea o actualiza un borrador y registra versión en `pedidos.borradores_log`.
 - `PATCH /api/borradores/estado`: Archivado lógico (`estado = 'inactivo'`).
+
+---
+
+## Actualización Técnica (20/12/2026)
+
+* **`GET /api/resumen-actividad` (`Comprobantes/api.js`):** devuelve `resumen_campana` (`personas_con_comprobantes`, `personas_con_pedidos`, `total_comprobantes`, `total_pedidos`) y `diferencias`, excluyendo a los clientes activos de `public.clientes_sin_sena` (`GET/POST/DELETE /api/clientes-sin-sena`).
+* **`Comprobantes/facturas_parser.js`:** extracción de códigos de facturas asistida por `pedidos.catalogo_descripcion` (código exacto + distancia OCR difusa + rescate por descripción y precio unitario).
+* **Mantenimiento BD:** ejecutado `VACUUM ANALYZE` sobre `public.clientes_sin_sena`, `pedidos.historial_facturas`, `pedidos.catalogo_descripcion`, `public.comprobantes_manuales` y `public.comprobantes_carpeta`.

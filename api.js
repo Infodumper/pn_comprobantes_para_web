@@ -220,8 +220,8 @@ async function adjuntarSenasAPedidos(db, pedidos) {
   return pedidos;
 }
 
-const ENTREGA_PEDIDOS_DIR = 'C:\\PerlaNegra\\11 NACHO ADMINISTRATIVO\\02 Entrega de pedidos';
-const REPORTES_EMPRESA_DIR = 'C:\\PerlaNegra\\11 NACHO ADMINISTRATIVO\\03 Reportes\\Minipedido';
+const ENTREGA_PEDIDOS_DIR = 'G:\\.shortcut-targets-by-id\\1TCwvDPYSvp6HJ_dn2uIPsV0AOxMGJPTA\\271026 Perla Negra\\11 NACHO ADMINISTRATIVO\\02 Entrega de pedidos';
+const REPORTES_EMPRESA_DIR = ENTREGA_PEDIDOS_DIR;
 const INCORPORACIONES_DIR = 'G:\\.shortcut-targets-by-id\\1TCwvDPYSvp6HJ_dn2uIPsV0AOxMGJPTA\\271026 Perla Negra\\11 NACHO ADMINISTRATIVO\\03 Reportes\\Incorporaciones';
 const FACTURAS_DIR = 'G:\\.shortcut-targets-by-id\\1TCwvDPYSvp6HJ_dn2uIPsV0AOxMGJPTA\\271026 Perla Negra\\PEDIDOS';
 const ENVIOS_DRIVE_DIR_ROOT = 'G:\\.shortcut-targets-by-id\\1TCwvDPYSvp6HJ_dn2uIPsV0AOxMGJPTA\\271026 Perla Negra\\05 ENVÍOS';
@@ -281,14 +281,34 @@ function walkExcelIncorporaciones(dir, rel = '') {
 }
 
 async function importarIncorporaciones(db) {
-  if (!fs.existsSync(INCORPORACIONES_DIR)) {
-    throw new Error('No se encontró la carpeta de Incorporaciones: ' + INCORPORACIONES_DIR);
+  const files = [];
+  if (fs.existsSync(INCORPORACIONES_DIR)) {
+    files.push(...walkExcelIncorporaciones(INCORPORACIONES_DIR));
+  }
+  if (fs.existsSync(ENTREGA_PEDIDOS_DIR)) {
+    for (const ent of fs.readdirSync(ENTREGA_PEDIDOS_DIR, { withFileTypes: true })) {
+      if (!ent.isDirectory() || !/^C?\d{4}$/i.test(ent.name.trim())) continue;
+      const campDir = path.join(ENTREGA_PEDIDOS_DIR, ent.name);
+      let subs = [];
+      try {
+        subs = fs.readdirSync(campDir, { withFileTypes: true });
+      } catch (_) { continue; }
+      for (const sub of subs) {
+        if (!sub.isDirectory() || sub.name.trim().toLowerCase() !== 'incorporaciones') continue;
+        const incDir = path.join(campDir, sub.name);
+        files.push(...walkExcelIncorporaciones(incDir, path.join(ent.name, sub.name)));
+      }
+    }
+  }
+  if (files.length === 0) {
+    throw new Error('No se encontraron archivos de Incorporaciones en ' + INCORPORACIONES_DIR + ' ni en ' + ENTREGA_PEDIDOS_DIR);
   }
   const XLSX = require('xlsx');
-  const files = walkExcelIncorporaciones(INCORPORACIONES_DIR);
   let archivosProcesados = 0;
   let archivosIgnorados = 0;
   let registrosImportados = 0;
+  let incorporacionesImportadas = 0;
+  let reincorporacionesImportadas = 0;
   const campanasSet = new Set();
 
   for (const f of files) {
@@ -304,7 +324,72 @@ async function importarIncorporaciones(db) {
 
     const topText = rows.slice(0, 15).map(r => r.join(' ')).join(' ').toUpperCase();
     if (topText.includes('REINCORPORACIONES')) {
-      archivosIgnorados++;
+      const hIdx = rows.findIndex(
+        r => r.some(c => /^L[IÍ]DER$/i.test(String(c).trim())) &&
+             r.some(c => /^NRO$/i.test(String(c).trim())) &&
+             r.some(c => /^CLIENTE$/i.test(String(c).trim()))
+      );
+      if (hIdx === -1) {
+        archivosIgnorados++;
+        continue;
+      }
+      const hRow = rows[hIdx];
+      const colLider = hRow.findIndex(c => /^L[IÍ]DER$/i.test(String(c).trim()));
+      const colNro = hRow.findIndex(c => /^NRO$/i.test(String(c).trim()));
+      const colCliente = hRow.findIndex(c => /^CLIENTE$/i.test(String(c).trim()));
+
+      let gerencia = '';
+      let distribucion = '';
+      let periodo = '';
+      for (let i = 0; i < hIdx; i++) {
+        const line = rows[i].map(x => String(x || '').trim()).filter(Boolean);
+        if (!line.length) continue;
+        const firstNorm = line[0].toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        if (firstNorm.startsWith('PERIODO')) {
+          periodo = line[0].replace(/^[^:]*:\s*/i, '').trim() || (line[1] || '');
+        } else if (firstNorm.startsWith('GERENCIA')) {
+          gerencia = line.slice(1).join(' ').trim();
+        } else if (firstNorm.startsWith('DISTRIBUCI')) {
+          distribucion = line.slice(1).join(' ').trim();
+        }
+      }
+
+      const campana = inferirCampanaIncorporacion(f.rel, null) || '0000';
+      archivosProcesados++;
+      let liderActual = '';
+      for (let i = hIdx + 1; i < rows.length; i++) {
+        const r = rows[i];
+        const lVal = colLider >= 0 ? String(r[colLider] || '').trim() : '';
+        if (lVal) liderActual = lVal;
+        const nroCliStr = colNro >= 0 ? String(r[colNro] || '').trim() : '';
+        const nombreCli = colCliente >= 0 ? String(r[colCliente] || '').trim() : '';
+        if (!/^\d{4,}$/.test(nroCliStr) || !nombreCli) continue;
+
+        const nroCliente = parseInt(nroCliStr, 10);
+        campanasSet.add(campana);
+        await db.query(
+          `INSERT INTO public.incorporaciones
+             (campana, periodo, lider, nro_cliente, nombre_cliente, fecha_ingreso,
+              unid_primer_pedido, nro_incorporador, incorporador, gerencia, distribucion, archivo_origen, tipo, estado, updated_at)
+           VALUES ($1,$2,$3,$4,$5,NULL,0,NULL,NULL,$6,$7,$8,'reincorporacion','activo',NOW())
+           ON CONFLICT (nro_cliente, campana) DO UPDATE SET
+             periodo = EXCLUDED.periodo,
+             lider = EXCLUDED.lider,
+             nombre_cliente = EXCLUDED.nombre_cliente,
+             gerencia = EXCLUDED.gerencia,
+             distribucion = EXCLUDED.distribucion,
+             archivo_origen = EXCLUDED.archivo_origen,
+             estado = 'activo',
+             updated_at = NOW()
+           WHERE public.incorporaciones.tipo = 'reincorporacion'`,
+          [
+            campana, periodo || null, liderActual || '(Sin líder)', nroCliente, nombreCli,
+            gerencia || null, distribucion || null, f.rel
+          ]
+        );
+        reincorporacionesImportadas++;
+        registrosImportados++;
+      }
       continue;
     }
 
@@ -357,8 +442,8 @@ async function importarIncorporaciones(db) {
       await db.query(
         `INSERT INTO public.incorporaciones
            (campana, periodo, lider, nro_cliente, nombre_cliente, fecha_ingreso,
-            unid_primer_pedido, nro_incorporador, incorporador, gerencia, distribucion, archivo_origen, estado, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'activo',NOW())
+            unid_primer_pedido, nro_incorporador, incorporador, gerencia, distribucion, archivo_origen, tipo, estado, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'incorporacion','activo',NOW())
          ON CONFLICT (nro_cliente, campana) DO UPDATE SET
            periodo = EXCLUDED.periodo,
            lider = EXCLUDED.lider,
@@ -370,6 +455,7 @@ async function importarIncorporaciones(db) {
            gerencia = EXCLUDED.gerencia,
            distribucion = EXCLUDED.distribucion,
            archivo_origen = EXCLUDED.archivo_origen,
+           tipo = 'incorporacion',
            estado = 'activo',
            updated_at = NOW()`,
         [
@@ -377,6 +463,7 @@ async function importarIncorporaciones(db) {
           unid, nroInc, incorporador || null, gerencia || null, distribucion || null, f.rel
         ]
       );
+      incorporacionesImportadas++;
       registrosImportados++;
     }
   }
@@ -386,6 +473,8 @@ async function importarIncorporaciones(db) {
     archivos_procesados: archivosProcesados,
     archivos_ignorados: archivosIgnorados,
     registros_importados: registrosImportados,
+    incorporaciones_importadas: incorporacionesImportadas,
+    reincorporaciones_importadas: reincorporacionesImportadas,
     campanas: [...campanasSet].sort(compareCampanasNnAA)
   };
 }
@@ -980,13 +1069,10 @@ function findCampaignFolder(basePath, campanaCode, { bypassCache = false } = {})
 const getJsonBody = parseJsonBody;
 
 async function handleApiRequest(req, res, pathname, parsedUrl) {
-  // Normalizar prefijo: acepta tanto /api/... como /comprobantes_v2/api/... y /comprobantes_para_web/api/...
+  // Normalizar prefijo: acepta tanto /api/... como /comprobantes_v2/api/...
   let apiPath = pathname;
   if (apiPath.startsWith('/comprobantes_v2/api/')) {
     apiPath = apiPath.replace('/comprobantes_v2/api/', '/api/');
-  }
-  if (apiPath.startsWith('/comprobantes_para_web/api/')) {
-    apiPath = apiPath.replace('/comprobantes_para_web/api/', '/api/');
   }
 
   // Soporte preflight CORS para clientes que se conectan desde Apache o red
@@ -1473,7 +1559,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     if (db) {
       try {
         const resPed = await db.query(
-          "SELECT UPPER(TRIM(nombre)) AS cli FROM pedidos.pedidos WHERE campana = $1 AND estado = 'activo'",
+          "SELECT UPPER(TRIM(nombre)) AS cli FROM pedidos.pedidos_mp WHERE campana = $1 AND estado = 'activo'",
           [campana]
         );
         for (const r of resPed.rows) {
@@ -1679,7 +1765,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         WHERE cm.estado = 'activo'
           ${campanaFilter}
           AND NOT EXISTS (
-            SELECT 1 FROM pedidos.pedidos p
+            SELECT 1 FROM pedidos.pedidos_mp p
             WHERE p.estado = 'activo'
               AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(cm.campana), '^C', '')
               AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(cm.nombre))
@@ -1706,7 +1792,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       const [resCampsPedidos, resCampsComprobantes] = await Promise.all([
         db.query(
           `SELECT DISTINCT REGEXP_REPLACE(UPPER(TRIM(campana)), '^C', '') AS campana
-           FROM pedidos.pedidos
+           FROM pedidos.pedidos_mp
            WHERE estado = 'activo'
              AND campana IS NOT NULL
              AND TRIM(campana) <> ''`
@@ -1755,7 +1841,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       const [resPedidosDb, resComprobantesDb, resClientesSinSenaDb] = await Promise.all([
         db.query(
           `SELECT campana, nombre
-           FROM pedidos.pedidos
+           FROM pedidos.pedidos_mp
            WHERE estado = 'activo'
              AND REGEXP_REPLACE(UPPER(TRIM(campana)), '^C', '') = $1
            ORDER BY nombre ASC`,
@@ -2427,7 +2513,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
   if (apiPath === '/api/lideres' && req.method === 'GET') {
     if (db) {
       try {
-        const { rows } = await db.query('SELECT id, nombre FROM lideres WHERE activo = TRUE ORDER BY nombre ASC');
+        const { rows } = await db.query('SELECT id, nombre, apellido_corto FROM lideres WHERE activo = TRUE ORDER BY nombre ASC');
         sendJson(200, { ok: true, lideres: rows });
         return true;
       } catch (err) {
@@ -2435,8 +2521,8 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       }
     }
     const lideres = getJsonFile(LIDERES_FILE, [
-      { id: 1, nombre: 'ESTEVEZ PAOLA' },
-      { id: 2, nombre: 'TORRES' }
+      { id: 1, nombre: 'ESTEVEZ PAOLA', apellido_corto: 'Estévez' },
+      { id: 2, nombre: 'TORRES', apellido_corto: 'Torres' }
     ]);
     sendJson(200, { ok: true, lideres });
     return true;
@@ -3138,10 +3224,97 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     return true;
   }
 
-  // GET /api/pedidos/ver-minipedido (todas las campañas con *Gerencia_Original*.xlsx, o ?campana=nnAA)
+  // POST /api/pedidos/importar-minipedido (sincroniza *Gerencia_Original*.xlsx -> pedidos.pedidos_mp)
+  if (apiPath === '/api/pedidos/importar-minipedido' && req.method === 'POST') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const lista = listarArchivosGerenciaOriginal();
+      let archivosProcesados = 0;
+      let totalFilas = 0;
+      const campanasImportadas = [];
+      for (const item of lista) {
+        const parsed = parsearGerenciaOriginal(item.fullPath, item.campana);
+        archivosProcesados++;
+        campanasImportadas.push(item.campana);
+        for (const p of parsed.pedidos) {
+          const nroNum = /^\d+$/.test(String(p.nro || '')) ? parseInt(p.nro, 10) : null;
+          await db.query(
+            `INSERT INTO pedidos.pedidos_mp (
+               campana, nro_cliente, nombre, ud_pedidas, pvp, nombre_lider, archivo_origen, estado, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'activo', NOW())
+             ON CONFLICT (campana, COALESCE(nro_cliente, 0), UPPER(TRIM(nombre))) DO UPDATE SET
+               ud_pedidas = EXCLUDED.ud_pedidas,
+               pvp = EXCLUDED.pvp,
+               nombre_lider = COALESCE(NULLIF(EXCLUDED.nombre_lider, ''), pedidos.pedidos_mp.nombre_lider),
+               archivo_origen = EXCLUDED.archivo_origen,
+               estado = 'activo',
+               updated_at = NOW()`,
+            [item.campana, nroNum, String(p.cliente || '').trim(), Number(p.unidades) || 0, Number(p.pvp) || 0, p.lider || null, item.archivo]
+          );
+          totalFilas++;
+        }
+      }
+      sendJson(200, {
+        ok: true,
+        archivos: archivosProcesados,
+        filas: totalFilas,
+        campanas: Array.from(new Set(campanasImportadas)).sort(compareCampanasNnAA)
+      });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // GET /api/pedidos/ver-minipedido (lee pedidos.pedidos_mp; fallback a Excel si DB no está disponible)
   if (apiPath === '/api/pedidos/ver-minipedido' && req.method === 'GET') {
     try {
       const filtroCamp = normalizarCampanaEntrega(parsedUrl.searchParams.get('campana') || '');
+      if (db) {
+        const params = [];
+        let where = "WHERE estado = 'activo'";
+        if (filtroCamp) {
+          params.push(filtroCamp);
+          where += ` AND campana = $${params.length}`;
+        }
+        const [rPed, rCamps] = await Promise.all([
+          db.query(
+            `SELECT campana, nro_cliente AS nro, nombre AS cliente, ud_pedidas AS unidades, pvp,
+                    COALESCE(nombre_lider, '') AS lider, COALESCE(archivo_origen, 'pedidos_mp') AS archivo
+             FROM pedidos.pedidos_mp
+             ${where}
+             ORDER BY campana DESC, nombre_lider ASC, nombre ASC`,
+            params
+          ),
+          db.query(
+            `SELECT campana, MAX(COALESCE(archivo_origen, 'pedidos_mp')) AS archivo, COUNT(*)::int AS cantidad
+             FROM pedidos.pedidos_mp
+             WHERE estado = 'activo'
+             GROUP BY campana`
+          )
+        ]);
+        const campRows = rCamps.rows.sort((a, b) => compareCampanasNnAA(a.campana, b.campana));
+        const pedidos = rPed.rows.map(r => ({
+          campana: r.campana,
+          nro: r.nro != null ? String(r.nro) : '',
+          cliente: r.cliente,
+          unidades: Number(r.unidades) || 0,
+          pvp: Number(r.pvp) || 0,
+          lider: r.lider || ''
+        }));
+        await adjuntarSenasAPedidos(db, pedidos);
+        const archivos = campRows.map(c => ({ campana: c.campana, archivo: c.archivo, cantidad: c.cantidad }));
+        const campanas = campRows.map(c => c.campana);
+        sendJson(200, {
+          ok: true,
+          campanas,
+          archivos,
+          archivo: archivos.length === 1 ? archivos[0].archivo : `${archivos.length} campañas`,
+          pedidos
+        });
+        return true;
+      }
+
       let lista = listarArchivosGerenciaOriginal();
       if (filtroCamp) {
         lista = lista.filter(item => item.campana === filtroCamp);
@@ -3162,7 +3335,6 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         });
         for (const p of parsed.pedidos) pedidos.push(p);
       }
-      await adjuntarSenasAPedidos(db, pedidos);
       const campanas = archivos.map(a => a.campana);
       sendJson(200, {
         ok: true,
@@ -3171,6 +3343,227 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         archivo: archivos.length === 1 ? archivos[0].archivo : `${archivos.length} campañas`,
         pedidos
       });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // GET /api/pedidos/cierre-campana (saldo consolidado por cliente: Factura/Empresa/Minipedido vs Señas)
+  if (apiPath === '/api/pedidos/cierre-campana' && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const [rMp, rPn, rFac, rComp, rCli, rSinSena, rU50] = await Promise.all([
+        db.query(
+          `SELECT campana, nro_cliente, nombre, ud_pedidas, pvp, COALESCE(nombre_lider, '') AS lider
+           FROM pedidos.pedidos_mp
+           WHERE estado = 'activo'`
+        ),
+        db.query(
+          `SELECT campana, nro_cliente, nombre, ud_pedidas, pvp, costo_rev, COALESCE(nombre_lider, '') AS lider
+           FROM pedidos.pedidos_pn
+           WHERE estado = 'activo'`
+        ),
+        db.query(
+          `SELECT id_factura, campana, nro_cliente, cliente, total_pvp, ganancia_pct, ganancia_monto, total_a_pagar
+           FROM pedidos.historial_facturas
+           WHERE estado = 'activo'`
+        ).catch(() => ({ rows: [] })),
+        db.query(
+          `SELECT REGEXP_REPLACE(UPPER(TRIM(campana)), '^C', '') AS campana, nombre, importe
+           FROM comprobantes_manuales
+           WHERE estado = 'activo'`
+        ),
+        db.query(
+          `SELECT nro_cliente, nombre, telefono
+           FROM public.clientes`
+        ),
+        db.query(
+          `SELECT nombre
+           FROM public.clientes_sin_sena
+           WHERE estado = 'activo'`
+        ).catch(() => ({ rows: [] })),
+        db.query(
+          `SELECT REGEXP_REPLACE(UPPER(TRIM(campana)), '^C', '') AS campana, cliente, datos
+           FROM pedidos.unidades_50
+           WHERE estado = 'activo'`
+        ).catch(() => ({ rows: [] }))
+      ]);
+
+      const normNom = (s) => String(s || '')
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ').trim().toUpperCase();
+
+      const telPorNro = new Map();
+      const telPorNom = [];
+      for (const c of rCli.rows) {
+        if (!c.telefono) continue;
+        if (c.nro_cliente) telPorNro.set(Number(c.nro_cliente), c.telefono);
+        if (c.nombre) telPorNom.push({ nombre: c.nombre, telefono: c.telefono });
+      }
+      const sinSenaList = rSinSena.rows || [];
+
+      const buscarTelefono = (nro, nombre) => {
+        if (nro && telPorNro.has(Number(nro))) return telPorNro.get(Number(nro));
+        const hit = telPorNom.find(x => nombresCoinciden(x.nombre, nombre));
+        return hit ? hit.telefono : '';
+      };
+
+      // Mapa unificado por (campana|nombre normalizado).
+      // NORMA: Empresa (pedidos_pn) manda sobre Minipedido (pedidos_mp): si la misma
+      // persona aparece en ambas fuentes con distinto nro_cliente, prevalece Empresa.
+      const mapa = new Map();
+      const campanasSet = new Set();
+
+      const upsertFila = (campRaw, nro, nombre, lider, fuente, pvp, totalAPagar, unidades) => {
+        const campana = normalizarCampanaEntrega(campRaw) || String(campRaw || '').trim();
+        if (!campana || !nombre) return;
+        campanasSet.add(campana);
+        const key = `${campana}|M:${normNom(nombre)}`;
+        if (!mapa.has(key)) {
+          mapa.set(key, {
+            campana,
+            nro: nro ? String(nro) : '',
+            cliente: String(nombre).trim(),
+            lider: lider || '',
+            unidades: Number(unidades) || 0,
+            pvp: Number(pvp) || 0,
+            total_a_pagar: totalAPagar != null ? Number(totalAPagar) : null,
+            fuente_total: fuente,
+            sena: 0,
+            saldo: 0,
+            telefono: '',
+            sin_sena: false,
+            estado_pago: 'Pendiente'
+          });
+        } else {
+          const cur = mapa.get(key);
+          // Si ya existe registro de Empresa y llega uno de Minipedido, prevalece Empresa.
+          if (cur.fuente_total === 'Empresa' && fuente === 'Minipedido') {
+            if (!cur.nro && nro) cur.nro = String(nro);
+            if (!cur.lider && lider) cur.lider = lider;
+            if (!cur.unidades && unidades) cur.unidades = Number(unidades) || 0;
+            if (!cur.pvp && pvp) cur.pvp = Number(pvp);
+            return;
+          }
+          if (!cur.nro && nro) cur.nro = String(nro);
+          if (!cur.lider && lider) cur.lider = lider;
+          if (!cur.unidades && unidades) cur.unidades = Number(unidades) || 0;
+          if (pvp && (!cur.pvp || fuente === 'Empresa')) cur.pvp = Number(pvp);
+          // Prioridad del Total a Pagar: Factura > Empresa (costo_rev) > Minipedido (pvp)
+          if (fuente === 'Empresa' && totalAPagar != null && cur.fuente_total !== 'Factura') {
+            cur.nro = nro ? String(nro) : cur.nro;
+            cur.cliente = String(nombre).trim();
+            if (lider) cur.lider = lider;
+            if (unidades) cur.unidades = Number(unidades) || 0;
+            cur.total_a_pagar = Number(totalAPagar);
+            cur.fuente_total = 'Empresa';
+          }
+        }
+      };
+
+      // Cargar primero Empresa (fuente de verdad) y luego Minipedido como respaldo
+      for (const r of rPn.rows) {
+        const totEmp = Number(r.costo_rev) > 0 ? Number(r.costo_rev) : Number(r.pvp);
+        upsertFila(r.campana, r.nro_cliente, r.nombre, r.lider, 'Empresa', r.pvp, totEmp, r.ud_pedidas);
+      }
+      for (const r of rMp.rows) {
+        upsertFila(r.campana, r.nro_cliente, r.nombre, r.lider, 'Minipedido', r.pvp, r.pvp, r.ud_pedidas);
+      }
+
+      // Enriquecer con Facturas (prioridad máxima sobre total_a_pagar)
+      for (const f of rFac.rows) {
+        const campF = normalizarCampanaEntrega(f.campana) || String(f.campana || '').trim();
+        if (!campF || f.total_a_pagar == null) continue;
+        let target = null;
+        for (const item of mapa.values()) {
+          if (item.campana !== campF) continue;
+          if (f.nro_cliente && item.nro && Number(item.nro) === Number(f.nro_cliente)) {
+            target = item;
+            break;
+          }
+          if (f.cliente && nombresCoinciden(item.cliente, f.cliente)) {
+            target = item;
+            break;
+          }
+        }
+        if (target) {
+          target.total_a_pagar = Number(f.total_a_pagar);
+          if (f.total_pvp != null) target.pvp = Number(f.total_pvp);
+          target.fuente_total = 'Factura';
+          target.id_factura = f.id_factura;
+        }
+      }
+
+      // Cruzar Señas (comprobantes_manuales) y Unidades al 50% (pedidos.unidades_50) por campaña
+      const compPorCamp = new Map();
+      for (const c of rComp.rows) {
+        if (!c.campana) continue;
+        if (!compPorCamp.has(c.campana)) compPorCamp.set(c.campana, []);
+        compPorCamp.get(c.campana).push(c);
+      }
+
+      const u50PorCamp = new Map();
+      for (const u of (rU50.rows || [])) {
+        if (!u.campana || !u.cliente) continue;
+        const items = Array.isArray(u.datos) ? u.datos : [];
+        const pvpU50 = items.reduce((s, it) => s + ((Number(it.precio ?? it.pvp) || 0) * (Number(it.cantidad) || 0)), 0);
+        const unidU50 = items.reduce((s, it) => s + (Number(it.cantidad) || 0), 0);
+        if (pvpU50 <= 0) continue;
+        if (!u50PorCamp.has(u.campana)) u50PorCamp.set(u.campana, []);
+        u50PorCamp.get(u.campana).push({ cliente: u.cliente, importe50: pvpU50 * 0.5, unidades: unidU50 });
+      }
+
+      const filas = [];
+      for (const item of mapa.values()) {
+        const comps = compPorCamp.get(item.campana) || [];
+        let sumaSena = 0;
+        let cantComp = 0;
+        for (const c of comps) {
+          if (nombresCoinciden(item.cliente, c.nombre)) {
+            sumaSena += Number(c.importe) || 0;
+            cantComp++;
+          }
+        }
+        const u50s = u50PorCamp.get(item.campana) || [];
+        let sumaU50 = 0;
+        let unidU50 = 0;
+        for (const u of u50s) {
+          if (nombresCoinciden(item.cliente, u.cliente)) {
+            sumaU50 += u.importe50;
+            unidU50 += u.unidades;
+          }
+        }
+        item.sena = Math.round(sumaSena * 100) / 100;
+        item.cant_comprobantes = cantComp;
+        item.ud50 = Math.round(sumaU50 * 100) / 100;
+        item.ud50_unidades = unidU50;
+        const basePagar = item.total_a_pagar != null ? item.total_a_pagar : item.pvp;
+        item.total_a_pagar = Math.round(basePagar * 100) / 100;
+        item.saldo = Math.round((item.total_a_pagar + item.ud50 - item.sena) * 100) / 100;
+        item.telefono = buscarTelefono(item.nro, item.cliente);
+        item.sin_sena = sinSenaList.some(ex => nombresCoinciden(item.cliente, ex.nombre));
+
+        if (item.saldo <= 0) {
+          item.estado_pago = item.saldo < -1 ? 'A favor' : 'Saldado';
+        } else if (item.sena > 0) {
+          item.estado_pago = 'Parcial';
+        } else if (item.sin_sena) {
+          item.estado_pago = 'Sin seña (exento)';
+        } else {
+          item.estado_pago = 'Pendiente';
+        }
+        filas.push(item);
+      }
+
+      filas.sort((a, b) => {
+        const cmp = compareCampanasNnAA(a.campana, b.campana);
+        if (cmp !== 0) return cmp;
+        return a.cliente.localeCompare(b.cliente, 'es');
+      });
+
+      const campanas = Array.from(campanasSet).sort(compareCampanasNnAA);
+      sendJson(200, { ok: true, campanas, filas });
     } catch (err) {
       sendJson(500, { ok: false, error: err.message });
     }
@@ -3228,7 +3621,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     return true;
   }
 
-  // POST /api/pedidos/importar-empresa (escanea carpetas estándar CnnAA/nnAA de 03 Reportes\Minipedido)
+  // POST /api/pedidos/importar-empresa (escanea carpetas estándar CnnAA/nnAA de 02 Entrega de pedidos)
   if (apiPath === '/api/pedidos/importar-empresa' && req.method === 'POST') {
     if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
     try {
@@ -3247,17 +3640,22 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
     try {
       const filtroCamp = normalizarCampanaEntrega(parsedUrl.searchParams.get('campana') || '');
+      const filtroTipo = String(parsedUrl.searchParams.get('tipo') || '').trim().toLowerCase();
       const params = [];
       let where = "WHERE estado = 'activo'";
       if (filtroCamp) {
         params.push(filtroCamp);
         where += ` AND campana = $${params.length}`;
       }
+      if (filtroTipo === 'incorporacion' || filtroTipo === 'reincorporacion') {
+        params.push(filtroTipo);
+        where += ` AND tipo = $${params.length}`;
+      }
       const resDb = await db.query(
         `SELECT id_incorporacion, campana, periodo, lider, nro_cliente, nombre_cliente,
                 TO_CHAR(fecha_ingreso, 'DD/MM/YYYY') AS fecha_ingreso,
                 TO_CHAR(fecha_ingreso, 'YYYY-MM-DD') AS fecha_ingreso_iso,
-                unid_primer_pedido, nro_incorporador, incorporador, gerencia, distribucion, archivo_origen
+                unid_primer_pedido, nro_incorporador, incorporador, gerencia, distribucion, archivo_origen, tipo
          FROM public.incorporaciones
          ${where}
          ORDER BY fecha_ingreso DESC NULLS LAST, nombre_cliente ASC`,
@@ -3277,7 +3675,8 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         incorporador: r.incorporador || '',
         gerencia: r.gerencia || '',
         distribucion: r.distribucion || '',
-        archivo_origen: r.archivo_origen || ''
+        archivo_origen: r.archivo_origen || '',
+        tipo: r.tipo || 'incorporacion'
       }));
       rows.sort((a, b) => {
         const cmp = compareCampanasNnAA(a.campana, b.campana);
@@ -3343,7 +3742,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
 
         const sql = `
           SELECT id_pedido, campana, nro_cliente, nombre, ud_pedidas, faltantes, pvp, extras, nombre_lider, observaciones, estado, created_at
-          FROM pedidos.pedidos
+          FROM pedidos.pedidos_mp
           WHERE ${conditions.join(' AND ')}
           ORDER BY campana DESC, nombre_lider ASC, nombre ASC
         `;
@@ -3370,7 +3769,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
                SELECT u.nombre_lider AS ultimo_lider, u.campana AS ultima_campana
                FROM (
                  SELECT p.nombre_lider, p.campana, p.id_pedido AS ord_id
-                 FROM pedidos.pedidos p
+                 FROM pedidos.pedidos_mp p
                  WHERE p.nro_cliente = c.nro_cliente
                    AND p.estado = 'activo'
                  UNION ALL
@@ -3452,7 +3851,64 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
           console.warn('Aviso complementando última campaña desde Minipedido:', errMpUlt.message);
         }
 
-        sendJson(200, { ok: true, clientes: rows, total: rows.length });
+        // Calcular estado de actividad (Activo / Pausado / Inactivo) tomando la campaña más reciente como referencia
+        // Regla: diciembre cuenta siempre como una sola campaña (nn >= 12 -> 12).
+        // diff 0 o 1 -> Activo | diff === 2 (sin pedido en las 2 últimas, sí en la 3.ª) -> Pausado | diff >= 3 o sin pedidos -> Inactivo
+        const campanaAMesIndex = (camp) => {
+          const norm = normalizarCampanaEntrega(camp);
+          if (!norm) return null;
+          const nn = Math.min(12, Math.max(1, parseInt(norm.slice(0, 2), 10)));
+          const aa = parseInt(norm.slice(2, 4), 10);
+          return aa * 12 + (nn - 1);
+        };
+
+        let campanaActual = null;
+        let idxActual = -1;
+        for (const row of rows) {
+          const idx = campanaAMesIndex(row.ultima_campana);
+          if (idx !== null && idx > idxActual) {
+            idxActual = idx;
+            campanaActual = normalizarCampanaEntrega(row.ultima_campana);
+          }
+        }
+        // Si se consultó con ?q= y no apareció la campaña más reciente en el subconjunto, consultarla en BD
+        if (q || !campanaActual) {
+          try {
+            const rMax = await db.query(
+              `SELECT campana FROM (
+                 SELECT campana FROM pedidos.pedidos_mp WHERE estado = 'activo'
+                 UNION ALL
+                 SELECT campana FROM pedidos.pedidos_pn WHERE estado = 'activo'
+               ) t`
+            );
+            for (const r of rMax.rows) {
+              const idx = campanaAMesIndex(r.campana);
+              if (idx !== null && idx > idxActual) {
+                idxActual = idx;
+                campanaActual = normalizarCampanaEntrega(r.campana);
+              }
+            }
+          } catch (_) {}
+        }
+
+        for (const row of rows) {
+          const idxUlt = campanaAMesIndex(row.ultima_campana);
+          if (idxActual < 0 || idxUlt === null) {
+            row.estado_actividad = 'Inactivo';
+          } else {
+            const diff = idxActual - idxUlt;
+            if (diff <= 1) row.estado_actividad = 'Activo';
+            else if (diff === 2) row.estado_actividad = 'Pausado';
+            else row.estado_actividad = 'Inactivo';
+          }
+        }
+
+        const filtroEstado = (parsedUrl.searchParams.get('estado') || '').trim().toLowerCase();
+        const salida = filtroEstado
+          ? rows.filter((r) => String(r.estado_actividad || '').toLowerCase() === filtroEstado)
+          : rows;
+
+        sendJson(200, { ok: true, campana_actual: campanaActual, clientes: salida, total: salida.length });
         return true;
       } catch (err) {
         console.warn('Error leyendo clientes de PostgreSQL:', err.message);
@@ -3523,7 +3979,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             m.created_at as "createdAt",
             (c.id_compr_carpeta IS NOT NULL) as "tieneArchivo",
             EXISTS (
-              SELECT 1 FROM pedidos.pedidos p
+              SELECT 1 FROM pedidos.pedidos_mp p
               WHERE p.estado = 'activo'
                 AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(m.campana), '^C', '')
                 AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(m.nombre))
@@ -3778,7 +4234,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             sendJson(403, { ok: false, error: 'Usuario inactivo' });
             return true;
           }
-          if (verifyPasswordGestion(password, user.password_hash) || password === '1234' || password === 'perlanegra2026') {
+          if (verifyPasswordGestion(password, user.password_hash)) {
             sendJson(200, {
               ok: true,
               usuario: {
@@ -4070,7 +4526,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             to_char(m.created_at, 'DD/MM/YYYY HH24:MI') as "creadoEl",
             (c.id_compr_carpeta IS NOT NULL) as "tieneArchivo",
             EXISTS (
-              SELECT 1 FROM pedidos.pedidos p
+              SELECT 1 FROM pedidos.pedidos_mp p
               WHERE p.estado = 'activo'
                 AND REGEXP_REPLACE(UPPER(p.campana), '^C', '') = REGEXP_REPLACE(UPPER(m.campana), '^C', '')
                 AND LOWER(TRIM(p.nombre)) = LOWER(TRIM(m.nombre))
@@ -4115,13 +4571,19 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       registros = getJsonFile(REGISTROS_MANUALES_FILE, []);
     }
 
-    // Filtrar registros según los filtros seleccionados
+    // Filtrar registros según los filtros seleccionados (soporta múltiples valores separados por coma)
+    const campanaSet = campanaFiltro !== 'todas'
+      ? new Set(campanaFiltro.split(',').map(s => s.trim().toUpperCase().replace(/^C/, '')).filter(Boolean))
+      : null;
+    const liderSet = liderFiltro !== 'todos'
+      ? new Set(liderFiltro.split(',').map(s => s.trim().toUpperCase()).filter(Boolean))
+      : null;
     let filtrados = registros.filter(r => {
-      if (campanaFiltro !== 'todas') {
+      if (campanaSet && campanaSet.size > 0) {
         const rCamp = String(r.campana || '').toUpperCase().replace(/^C/, '');
-        if (rCamp !== campanaFiltro) return false;
+        if (!campanaSet.has(rCamp)) return false;
       }
-      if (liderFiltro !== 'todos' && String(r.lider || '').trim().toUpperCase() !== liderFiltro.toUpperCase()) return false;
+      if (liderSet && liderSet.size > 0 && !liderSet.has(String(r.lider || '').trim().toUpperCase())) return false;
       if (destinoFiltro !== 'todos' && String(r.destino || '').trim().toLowerCase() !== destinoFiltro.toLowerCase()) return false;
       if (estadoFiltro !== 'todos' && String(r.estado || 'activo').toLowerCase() !== estadoFiltro) return false;
       if (archivoFiltro === 'sin_archivo' && r.tieneArchivo) return false;
@@ -4259,7 +4721,10 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       return true;
     }
     try {
-      const campanaParam = (parsedUrl.searchParams.get('campana') || '').trim().replace(/^C/i, '');
+      const campanasList = (parsedUrl.searchParams.get('campana') || '')
+        .split(',')
+        .map(s => s.trim().replace(/^C/i, ''))
+        .filter(s => s && s.toLowerCase() !== 'todas');
       const campanasRes = await db.query(
         `SELECT DISTINCT campana
          FROM public.comprobantes_cta_cte_perlanegra
@@ -4270,9 +4735,9 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
 
       const params = [];
       let whereClause = '';
-      if (campanaParam && campanaParam.toLowerCase() !== 'todas') {
-        params.push(campanaParam);
-        whereClause = 'WHERE cc.campana = $1';
+      if (campanasList.length > 0) {
+        params.push(campanasList);
+        whereClause = 'WHERE cc.campana = ANY($1::text[])';
       }
 
       const sql = `
@@ -4409,6 +4874,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       };
       const normalizePortalKey = (name) => {
         let s = path.basename(String(name || '')).trim().toLowerCase();
+        s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
         s = s.replace(/\.[a-z0-9]+$/i, '');
         s = s.replace(/^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}_[a-z0-9-]+_/i, '');
         return s.replace(/[^a-z0-9]/g, '');
@@ -4489,6 +4955,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       const esEmpresaDest = (d) => /empresa|perla\s*negra/i.test(String(d || ''));
       const normalizePortalKey = (name) => {
         let s = path.basename(String(name || '')).trim().toLowerCase();
+        s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
         s = s.replace(/\.[a-z0-9]+$/i, '');
         s = s.replace(/^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}_[a-z0-9-]+_/i, '');
         return s.replace(/[^a-z0-9]/g, '');
@@ -4505,12 +4972,27 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         }
         return null;
       };
-      const extractCampanaFromPortal = (nombreArchivo, campDb) => {
-        const clean = String(nombreArchivo || '').replace(/^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}_[a-z0-9-]+_/i, '');
+      const extractCampanaFromPortal = (nombreArchivo, campDb, fechaRow) => {
+        const raw = String(nombreArchivo || '');
+        const clean = raw.replace(/^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}_[a-z0-9-]+_/i, '');
         const m = clean.match(/^[cC]?(\d{4})\b/);
-        if (m) return m[1];
-        const c = normCamp(campDb);
-        return /^\d{4}$/.test(c) && !/^20\d{2}$/.test(c) ? c : '';
+        let camp = m ? m[1] : '';
+        if (!camp) {
+          const c = normCamp(campDb);
+          camp = /^\d{4}$/.test(c) && !/^20\d{2}$/.test(c) ? c : '';
+        }
+        // Si el año del código se desvía en más de 1 año respecto a la fecha de ingreso (ej: 1229 en 2026 -> 1226)
+        const mc = camp.match(/^(\d{2})(\d{2})$/);
+        if (mc) {
+          const anioCamp = 2000 + parseInt(mc[2], 10);
+          const mfFecha = String(fechaRow || '').match(/^(\d{4})[\/\-]/);
+          const mfNom = raw.match(/^(\d{4})-\d{2}-\d{2}[-_]/);
+          const anioReal = mfFecha ? parseInt(mfFecha[1], 10) : (mfNom ? parseInt(mfNom[1], 10) : null);
+          if (anioReal && Math.abs(anioCamp - anioReal) > 1) {
+            camp = `${mc[1]}${String(anioReal % 100).padStart(2, '0')}`;
+          }
+        }
+        return camp;
       };
 
       const campanasParam = parseMulti(parsedUrl.searchParams.get('campanas')).map(normCamp).filter(Boolean);
@@ -4582,6 +5064,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
 
       // Índices de portal (subida_local y consulta_portal = Ver)
       const subidosById = new Map();
+      const subidosKeysById = new Map();
       const subidosByKey = new Map();
       const verById = new Map();
       const verByKey = new Map();
@@ -4590,7 +5073,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
 
       for (const p of resPort.rows) {
         const key = normalizePortalKey(p.nombre_archivo);
-        const campP = extractCampanaFromPortal(p.nombre_archivo, p.campana);
+        const campP = extractCampanaFromPortal(p.nombre_archivo, p.campana, p.fecha);
         const enriched = { ...p, campanaNorm: campP, key };
         if (p.fuente === 'consulta_portal') {
           verRows.push(enriched);
@@ -4598,7 +5081,13 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
           if (key) verByKey.set(key, enriched);
         } else if (p.fuente === 'subida_local') {
           subidosRows.push(enriched);
-          if (p.id_compr_carpeta) subidosById.set(p.id_compr_carpeta, enriched);
+          if (p.id_compr_carpeta) {
+            subidosById.set(p.id_compr_carpeta, enriched);
+            if (key) {
+              if (!subidosKeysById.has(p.id_compr_carpeta)) subidosKeysById.set(p.id_compr_carpeta, []);
+              subidosKeysById.get(p.id_compr_carpeta).push(key);
+            }
+          }
           if (key) subidosByKey.set(key, enriched);
         }
       }
@@ -4672,7 +5161,16 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
 
         const key = normalizePortalKey(c.archivo);
         const subInfo = subidosById.get(c.id_compr_carpeta) || findByPortalKey(subidosByKey, key) || null;
-        const verInfo = verById.get(c.id_compr_carpeta) || findByPortalKey(verByKey, key) || null;
+        let verInfo = verById.get(c.id_compr_carpeta) || findByPortalKey(verByKey, key) || null;
+        if (!verInfo && c.id_compr_carpeta && subidosKeysById.has(c.id_compr_carpeta)) {
+          for (const altKey of subidosKeysById.get(c.id_compr_carpeta)) {
+            const matchAlt = findByPortalKey(verByKey, altKey);
+            if (matchAlt) {
+              verInfo = matchAlt;
+              break;
+            }
+          }
+        }
 
         const destinoRaw = (m && m.destino) ? m.destino : (c.ocr_destino || 'Sin identificar');
         const esEmp = esEmpresaDest(destinoRaw);
@@ -5073,10 +5571,17 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         ),
         describirRuta(
           'Pedidos',
-          'Empresa · Reportes (03 Reportes\\Minipedido)',
+          'Empresa · Reportes (02 Entrega de pedidos)',
           'Reportes de empresa por campaña para importar a pedidos.pedidos_pn.',
           REPORTES_EMPRESA_DIR,
           'Comprobantes/api.js (REPORTES_EMPRESA_DIR)'
+        ),
+        describirRuta(
+          'Pedidos',
+          'Cambios / Garantías (04 CAMBIOS)',
+          'Subcarpetas YYYYMMDD con planillas SOLICITUD DE CAMBIO para pedidos.cambios.',
+          require('./importar_cambios.js').CAMBIOS_DIR,
+          'Comprobantes/importar_cambios.js (CAMBIOS_DIR)'
         ),
         describirRuta(
           'Pedidos',
@@ -5148,6 +5653,150 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
   }
 
   // =========================================================================
+  // CAMBIOS / GARANTÍAS (pedidos.cambios): listar, importar, crear, editar
+  // =========================================================================
+  if (apiPath === '/api/cambios' && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const lote = (parsedUrl.searchParams.get('lote') || '').trim();
+      const campana = (parsedUrl.searchParams.get('campana') || '').trim();
+      const conds = [`estado = 'activo'`];
+      const params = [];
+      if (lote) { params.push(lote); conds.push(`lote_envio = $${params.length}`); }
+      if (campana) { params.push(normalizarCampanaEntrega(campana) || campana); conds.push(`campana = $${params.length}`); }
+
+      const { rows } = await db.query(
+        `SELECT id_cambio, lote_envio, fecha_envio_estimada, codigo_seguimiento_envio,
+                campana, campana_entrega, fecha_solicitud, hoja_lote,
+                gerente, distribuidor, lider, nro_cliente, revendedor, referencia_cliente,
+                dev_articulo, dev_medida, dev_cantidad, motivo,
+                sol_articulo, sol_medida, sol_cantidad, sol_alternativo,
+                observaciones_pn, empresa_devuelve, estado_cambio,
+                archivo_origen, usuario_nombre, updated_at
+         FROM pedidos.cambios
+         WHERE ${conds.join(' AND ')}
+         ORDER BY lote_envio DESC, id_cambio ASC`,
+        params
+      );
+      const lotes = [...new Set(rows.map(r => r.lote_envio).filter(Boolean))].sort().reverse();
+      const campanas = [...new Set(rows.map(r => r.campana).filter(Boolean))].sort(compareCampanasNnAA);
+      sendJson(200, { ok: true, lotes, campanas, cambios: rows, total: rows.length });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  if (apiPath === '/api/cambios/importar' && req.method === 'POST') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const body = await getJsonBody(req);
+      delete require.cache[require.resolve('./importar_cambios.js')];
+      const { importarCambiosDesdeDrive } = require('./importar_cambios.js');
+      const result = await importarCambiosDesdeDrive(db, undefined, body?.lote || '');
+      sendJson(result.ok ? 200 : 400, result);
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  if (apiPath === '/api/cambios' && req.method === 'POST') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const b = await getJsonBody(req);
+      const rev = String(b.revendedor || '').trim().toUpperCase();
+      const devArt = String(b.dev_articulo || '').trim().toUpperCase();
+      const lote = String(b.lote_envio || '').trim();
+      if (!rev || !devArt || !lote) {
+        sendJson(400, { ok: false, error: 'lote_envio, revendedor y dev_articulo son obligatorios' });
+        return true;
+      }
+      const { rows } = await db.query(
+        `INSERT INTO pedidos.cambios (
+           lote_envio, fecha_envio_estimada, codigo_seguimiento_envio,
+           campana, campana_entrega, fecha_solicitud, lider, revendedor, referencia_cliente,
+           dev_articulo, dev_medida, dev_cantidad, motivo,
+           sol_articulo, sol_medida, sol_cantidad, sol_alternativo,
+           observaciones_pn, empresa_devuelve, estado_cambio, usuario_nombre
+         ) VALUES (
+           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21
+         ) RETURNING *`,
+        [
+          lote,
+          b.fecha_envio_estimada || null,
+          b.codigo_seguimiento_envio ? String(b.codigo_seguimiento_envio).trim() : null,
+          b.campana ? (normalizarCampanaEntrega(b.campana) || String(b.campana).trim()) : null,
+          b.campana_entrega ? (normalizarCampanaEntrega(b.campana_entrega) || String(b.campana_entrega).trim()) : null,
+          b.fecha_solicitud || null,
+          b.lider ? String(b.lider).trim().toUpperCase() : null,
+          rev,
+          b.referencia_cliente ? String(b.referencia_cliente).trim().toUpperCase() : null,
+          devArt,
+          b.dev_medida ? String(b.dev_medida).trim() : null,
+          parseInt(b.dev_cantidad, 10) || 1,
+          b.motivo ? String(b.motivo).trim() : null,
+          b.sol_articulo ? String(b.sol_articulo).trim().toUpperCase() : null,
+          b.sol_medida ? String(b.sol_medida).trim() : null,
+          parseInt(b.sol_cantidad, 10) || 1,
+          b.sol_alternativo ? String(b.sol_alternativo).trim().toUpperCase() : null,
+          b.observaciones_pn ? String(b.observaciones_pn).trim() : null,
+          b.empresa_devuelve ? String(b.empresa_devuelve).trim().toUpperCase() : null,
+          b.estado_cambio ? String(b.estado_cambio).trim() : 'Pendiente',
+          b.usuario_nombre ? String(b.usuario_nombre).trim() : null
+        ]
+      );
+      sendJson(201, { ok: true, cambio: rows[0] });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  const mCambioId = apiPath.match(/^\/api\/cambios\/(\d+)$/);
+  if (mCambioId && req.method === 'PUT') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const id = parseInt(mCambioId[1], 10);
+      const b = await getJsonBody(req);
+      const sets = [];
+      const params = [];
+      const pushField = (col, val) => { params.push(val); sets.push(`${col} = $${params.length}`); };
+      if ('empresa_devuelve' in b) pushField('empresa_devuelve', b.empresa_devuelve ? String(b.empresa_devuelve).trim().toUpperCase() : null);
+      if ('estado_cambio' in b) pushField('estado_cambio', String(b.estado_cambio || 'Pendiente').trim());
+      if ('codigo_seguimiento_envio' in b) pushField('codigo_seguimiento_envio', b.codigo_seguimiento_envio ? String(b.codigo_seguimiento_envio).trim().toUpperCase() : null);
+      if ('campana_entrega' in b) pushField('campana_entrega', b.campana_entrega ? (normalizarCampanaEntrega(b.campana_entrega) || String(b.campana_entrega).trim()) : null);
+      if ('observaciones_pn' in b) pushField('observaciones_pn', b.observaciones_pn ? String(b.observaciones_pn).trim() : null);
+      if ('sol_articulo' in b) pushField('sol_articulo', b.sol_articulo ? String(b.sol_articulo).trim().toUpperCase() : null);
+      if ('sol_alternativo' in b) pushField('sol_alternativo', b.sol_alternativo ? String(b.sol_alternativo).trim().toUpperCase() : null);
+      if (!sets.length) { sendJson(400, { ok: false, error: 'Sin campos para actualizar' }); return true; }
+      sets.push('updated_at = NOW()');
+      params.push(id);
+      const { rows } = await db.query(
+        `UPDATE pedidos.cambios SET ${sets.join(', ')} WHERE id_cambio = $${params.length} RETURNING *`,
+        params
+      );
+      if (!rows.length) { sendJson(404, { ok: false, error: 'Cambio no encontrado' }); return true; }
+      sendJson(200, { ok: true, cambio: rows[0] });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  if (mCambioId && req.method === 'DELETE') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const id = parseInt(mCambioId[1], 10);
+      await db.query(`UPDATE pedidos.cambios SET estado = 'inactivo', updated_at = NOW() WHERE id_cambio = $1`, [id]);
+      sendJson(200, { ok: true });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // =========================================================================
   // FACTURAS (pedidos.historial_facturas): listar, escanear OCR y editar
   // =========================================================================
   if (apiPath === '/api/facturas' && req.method === 'GET') {
@@ -5177,7 +5826,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
                 nro_pedido, nro_cliente, cliente, dni, lider,
                 fecha_pedido, provincia, unidades_pedidas, unidades_entregadas,
                 subtotal_semijoyas, voucher_incorp, total_pvp, ganancia_pct,
-                ganancia_monto, total_a_pagar, items_json, observaciones,
+                ganancia_monto, total_a_pagar, items_json, faltantes_json, observaciones,
                 created_at, updated_at
          FROM pedidos.historial_facturas
          WHERE ${conds.join(' AND ')}
@@ -5205,6 +5854,118 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       sendJson(result.ok ? 200 : 400, result);
     } catch (err) {
       console.error('Error en POST /api/facturas/escanear:', err);
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  const mPdfFactura = apiPath.match(/^\/api\/facturas\/(\d+)\/pdf$/);
+  if (mPdfFactura && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const idFactura = parseInt(mPdfFactura[1], 10);
+      const resFac = await db.query(
+        `SELECT id_factura, campana, nro_pedido, nro_cliente, cliente, dni, lider,
+                fecha_pedido, provincia, unidades_pedidas, unidades_entregadas,
+                subtotal_semijoyas, voucher_incorp, total_pvp, ganancia_pct,
+                ganancia_monto, total_a_pagar, items_json, faltantes_json, observaciones
+         FROM pedidos.historial_facturas
+         WHERE id_factura = $1 AND estado = 'activo'
+         LIMIT 1`,
+        [idFactura]
+      );
+      if (!resFac.rows.length) {
+        sendJson(404, { ok: false, error: 'Factura no encontrada' });
+        return true;
+      }
+      const fac = resFac.rows[0];
+      const campNorm = normalizarCampanaEntrega(fac.campana) || String(fac.campana || '').trim();
+      const normTxt = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toUpperCase();
+
+      // 1) Seña (comprobantes_manuales activos en la campaña)
+      let senaTotal = 0;
+      try {
+        const resComp = await db.query(
+          `SELECT nombre, importe
+           FROM comprobantes_manuales
+           WHERE estado = 'activo'
+             AND REGEXP_REPLACE(UPPER(TRIM(campana)), '^C', '') = $1`,
+          [campNorm]
+        );
+        for (const c of resComp.rows) {
+          if (nombresCoinciden(fac.cliente, c.nombre)) {
+            senaTotal += Number(c.importe) || 0;
+          }
+        }
+      } catch (e) {
+        console.warn('Aviso calculando seña para PDF:', e.message);
+      }
+
+      // 2) Unidades al 50% en la campaña
+      let ud50Total = 0;
+      try {
+        const resU50 = await db.query(
+          `SELECT cliente, datos
+           FROM pedidos.unidades_50
+           WHERE estado = 'activo'
+             AND REGEXP_REPLACE(UPPER(TRIM(campana)), '^C', '') = $1`,
+          [campNorm]
+        );
+        for (const u of resU50.rows) {
+          if (!nombresCoinciden(fac.cliente, u.cliente)) continue;
+          const arr = Array.isArray(u.datos) ? u.datos : [];
+          const pvp50 = arr.reduce((s, it) => s + ((Number(it.precio ?? it.pvp) || 0) * (Number(it.cantidad) || 0)), 0);
+          ud50Total += pvp50 * 0.5;
+        }
+      } catch (e) {
+        console.warn('Aviso calculando UD 50% para PDF:', e.message);
+      }
+
+      // 3) Envío (datos_envio -> zonas_envio -> precios_envio, fallback por provincia de factura)
+      let envioCosto = null;
+      try {
+        const [rDe, rZonas, rPrecios] = await Promise.all([
+          db.query('SELECT nombre, provincia, localidad FROM logistica.datos_envio'),
+          db.query('SELECT provincia, localidad, zona_envio FROM logistica.zonas_envio'),
+          db.query('SELECT zona, precio FROM logistica.precios_envio')
+        ]);
+        const precioPorZona = new Map(rPrecios.rows.map(p => [String(p.zona).trim(), Number(p.precio) || 0]));
+        const deMatch = rDe.rows.find(d => nombresCoinciden(fac.cliente, d.nombre));
+        const provBuscar = normTxt((deMatch && deMatch.provincia) || fac.provincia || '');
+        const locBuscar = normTxt((deMatch && deMatch.localidad) || '');
+
+        let zonaMatch = null;
+        if (provBuscar && locBuscar) {
+          zonaMatch = rZonas.rows.find(z => normTxt(z.provincia) === provBuscar && normTxt(z.localidad) === locBuscar && z.zona_envio != null);
+        }
+        if (!zonaMatch && provBuscar) {
+          zonaMatch = rZonas.rows.find(z => normTxt(z.provincia) === provBuscar && (!z.localidad || !String(z.localidad).trim()) && z.zona_envio != null);
+        }
+        if (zonaMatch && precioPorZona.has(String(zonaMatch.zona_envio).trim())) {
+          envioCosto = precioPorZona.get(String(zonaMatch.zona_envio).trim());
+        }
+      } catch (e) {
+        console.warn('Aviso calculando envío para PDF:', e.message);
+      }
+
+      delete require.cache[require.resolve('./factura_pdf.js')];
+      const { generarFacturaPdfBuffer } = require('./factura_pdf.js');
+      const pdfBuf = await generarFacturaPdfBuffer(fac, {
+        sena: Math.round(senaTotal * 100) / 100,
+        ud50: Math.round(ud50Total * 100) / 100,
+        envio: envioCosto
+      });
+      const safeCli = String(fac.cliente || 'CLIENTE').replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_|_$/g, '');
+      const fileName = `Factura_${fac.campana || ''}_${fac.nro_pedido || idFactura}_${safeCli}.pdf`;
+      res.writeHead(200, {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `inline; filename="${fileName}"`,
+        'Content-Length': pdfBuf.length,
+        'Cache-Control': 'no-store'
+      });
+      res.end(pdfBuf);
+    } catch (err) {
+      console.error('Error generando PDF de factura:', err);
       sendJson(500, { ok: false, error: err.message });
     }
     return true;
@@ -5245,7 +6006,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
                    nro_pedido, nro_cliente, cliente, dni, lider,
                    fecha_pedido, provincia, unidades_pedidas, unidades_entregadas,
                    subtotal_semijoyas, voucher_incorp, total_pvp, ganancia_pct,
-                   ganancia_monto, total_a_pagar, items_json, observaciones, updated_at`,
+                   ganancia_monto, total_a_pagar, items_json, faltantes_json, observaciones, updated_at`,
         [
           toStr(body.campana),
           toStr(body.nro_pedido),
@@ -5400,7 +6161,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
              UNION ALL
              SELECT nro_cliente, TRIM(nombre) AS nombre, '' AS dni, '' AS telefono,
                     MAX(nombre_lider) AS lider, COUNT(DISTINCT campana)::int AS campanas, 2 AS prio
-             FROM pedidos.pedidos
+             FROM pedidos.pedidos_mp
              WHERE estado = 'activo' AND (nombre ILIKE $1 OR CAST(nro_cliente AS TEXT) LIKE $2)
              GROUP BY nro_cliente, TRIM(nombre)
            ),
@@ -5510,7 +6271,9 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             pedidos: [],
             comprobantes: [],
             envios: [],
-            facturas: []
+            facturas: [],
+            unidades_50: [],
+            cambios: []
           });
         }
         return campanasMap.get(c);
@@ -5600,7 +6363,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       const resPedBd = nroFinal
         ? await db.query(
             `SELECT campana, nro_cliente, nombre, ud_pedidas, faltantes, pvp, extras, nombre_lider
-             FROM pedidos.pedidos
+             FROM pedidos.pedidos_mp
              WHERE estado = 'activo' AND nro_cliente = $1`,
             [nroFinal]
           )
@@ -5841,7 +6604,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
                   nro_pedido, nro_cliente, cliente, dni, lider,
                   fecha_pedido, provincia, unidades_pedidas, unidades_entregadas,
                   subtotal_semijoyas, voucher_incorp, total_pvp, ganancia_pct,
-                  ganancia_monto, total_a_pagar, items_json, observaciones
+                  ganancia_monto, total_a_pagar, items_json, faltantes_json, observaciones
            FROM pedidos.historial_facturas
            WHERE estado = 'activo'`
         );
@@ -5867,7 +6630,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             cliente: fac.cliente || '',
             dni: fac.dni || '',
             lider: fac.lider || '',
-            fecha_pedido: fac.fecha_pedido ? String(fac.fecha_pedido).slice(0, 10) : '',
+            fecha_pedido: fac.fecha_pedido ? (fac.fecha_pedido instanceof Date ? fac.fecha_pedido.toISOString().slice(0, 10) : String(fac.fecha_pedido).slice(0, 10)) : '',
             provincia: fac.provincia || '',
             unidades_pedidas: fac.unidades_pedidas,
             unidades_entregadas: fac.unidades_entregadas,
@@ -5878,6 +6641,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             ganancia_monto: fac.ganancia_monto !== null ? Number(fac.ganancia_monto) : null,
             total_a_pagar: fac.total_a_pagar !== null ? Number(fac.total_a_pagar) : null,
             items_json: Array.isArray(fac.items_json) ? fac.items_json : [],
+            faltantes_json: Array.isArray(fac.faltantes_json) ? fac.faltantes_json : [],
             observaciones: fac.observaciones || '',
             preview_url: `/api/personas/factura-preview?campana=${encodeURIComponent(cObj.campana)}&archivo=${encodeURIComponent(fac.archivo)}`
           });
@@ -5933,12 +6697,89 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         console.warn('Aviso escaneando PEDIDOS (facturas) para historial:', facDirErr.message);
       }
 
+      // 7. Unidades al 50% (pedidos.unidades_50) del cliente por campaña
+      try {
+        const resU50Hist = await db.query(
+          `SELECT id_unidad_50, campana, cliente, en_pedido_de, datos, usuario_nombre, updated_at
+           FROM pedidos.unidades_50
+           WHERE estado = 'activo'`
+        );
+        for (const u of resU50Hist.rows) {
+          if (!matchNombreCliente(u.cliente)) continue;
+          const cObj = getCampObj(u.campana);
+          if (!cObj) continue;
+          const items = Array.isArray(u.datos) ? u.datos : [];
+          const unidades = items.reduce((s, it) => s + (Number(it.cantidad) || 0), 0);
+          const pvp = items.reduce((s, it) => s + ((Number(it.precio ?? it.pvp) || 0) * (Number(it.cantidad) || 0)), 0);
+          const total_50 = Math.round(pvp * 0.5 * 100) / 100;
+          cObj.unidades_50.push({
+            id_unidad_50: u.id_unidad_50,
+            campana: cObj.campana,
+            cliente: u.cliente,
+            en_pedido_de: u.en_pedido_de || '',
+            unidades,
+            pvp,
+            total_50,
+            items
+          });
+        }
+      } catch (u50Err) {
+        console.warn('Aviso leyendo pedidos.unidades_50 para historial:', u50Err.message);
+      }
+
+      // 8. Cambios / Garantías (pedidos.cambios) del cliente por campaña
+      try {
+        const resCambHist = await db.query(
+          `SELECT id_cambio, lote_envio, fecha_envio_estimada, codigo_seguimiento_envio,
+                  campana, campana_entrega, fecha_solicitud, lider, revendedor, referencia_cliente,
+                  dev_articulo, dev_medida, dev_cantidad, motivo,
+                  sol_articulo, sol_medida, sol_cantidad, sol_alternativo,
+                  observaciones_pn, empresa_devuelve, estado_cambio
+           FROM pedidos.cambios
+           WHERE estado = 'activo'`
+        );
+        for (const ch of resCambHist.rows) {
+          const hitRev = matchNombreCliente(ch.revendedor);
+          const hitRef = ch.referencia_cliente && matchNombreCliente(ch.referencia_cliente);
+          if (!hitRev && !hitRef) continue;
+          const campDest = ch.campana_entrega || ch.campana || 'S/C';
+          const cObj = getCampObj(campDest);
+          if (!cObj) continue;
+          cObj.cambios.push({
+            id_cambio: ch.id_cambio,
+            lote_envio: ch.lote_envio,
+            fecha_envio_estimada: ch.fecha_envio_estimada ? (ch.fecha_envio_estimada instanceof Date ? ch.fecha_envio_estimada.toISOString().slice(0, 10) : String(ch.fecha_envio_estimada).slice(0, 10)) : '',
+            codigo_seguimiento_envio: ch.codigo_seguimiento_envio || '',
+            campana: ch.campana || '',
+            campana_entrega: ch.campana_entrega || '',
+            lider: ch.lider || '',
+            revendedor: ch.revendedor,
+            referencia_cliente: ch.referencia_cliente || '',
+            dev_articulo: ch.dev_articulo,
+            dev_medida: ch.dev_medida || '',
+            dev_cantidad: ch.dev_cantidad,
+            motivo: ch.motivo || '',
+            sol_articulo: ch.sol_articulo || '',
+            sol_medida: ch.sol_medida || '',
+            sol_cantidad: ch.sol_cantidad,
+            sol_alternativo: ch.sol_alternativo || '',
+            observaciones_pn: ch.observaciones_pn || '',
+            empresa_devuelve: ch.empresa_devuelve || '',
+            estado_cambio: ch.estado_cambio || 'Pendiente'
+          });
+        }
+      } catch (cambErr) {
+        console.warn('Aviso leyendo pedidos.cambios para historial:', cambErr.message);
+      }
+
       // Ordenar campañas: más reciente primero (YY, NN descendente; 'S/C' al final)
       const campanas = [...campanasMap.values()].map(c => {
         const ud_pedidas = c.pedidos.reduce((s, p) => s + (p.ud_pedidas || 0), 0);
         const faltantes = c.pedidos.reduce((s, p) => s + (p.faltantes || 0), 0);
         const pvp = Math.round(c.pedidos.reduce((s, p) => s + (p.pvp || 0), 0) * 100) / 100;
         const total_comprobantes = Math.round(c.comprobantes.reduce((s, x) => s + (x.importe || 0), 0) * 100) / 100;
+        const ud50_total = Math.round((c.unidades_50 || []).reduce((s, x) => s + (x.total_50 || 0), 0) * 100) / 100;
+        const ud50_unidades = (c.unidades_50 || []).reduce((s, x) => s + (x.unidades || 0), 0);
         return {
           ...c,
           resumen: {
@@ -5948,7 +6789,9 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             comprobantes_count: c.comprobantes.length,
             comprobantes_total: total_comprobantes,
             envios_count: c.envios.length,
-            facturas_count: c.facturas.length
+            facturas_count: c.facturas.length,
+            ud50_total,
+            ud50_unidades
           }
         };
       });

@@ -7,13 +7,12 @@ Bienvenido al **Sistema de Comprobantes Web v2**. Esta plataforma permite regist
 
 ## 1. Acceso al Sistema
 
-### 1.1 Inicio Automático y Convivencia de Versiones
-Al encender o reiniciar Windows 11, el sistema levanta automáticamente en segundo plano **ambas versiones en paralelo** sin interferirse:
+### 1.1 Inicio Automático
+Al encender o reiniciar Windows 11, el sistema levanta automáticamente en segundo plano el servidor de PNCA2027:
 
-| Versión | Entorno | Puerto | Acceso Local / Red |
+| Módulo | Entorno | Puerto | Acceso Local / Red |
 | :--- | :--- | :---: | :--- |
-| **Comprobantes v2** *(este manual)* | Nuevo / Mejora (PostgreSQL) | **`8086`** | `http://localhost:8086/` o `http://192.168.0.9/comprobantes_v2/` |
-| **Comprobantes Web (v1)** | Producción actual | **`8085`** | `http://localhost:8085/` o `http://192.168.0.9/comprobantes_para_web/` |
+| **PNCA2027 · Comprobantes** | Producción (PostgreSQL) | **`8086`** | `http://localhost:8086/` o `http://192.168.0.9/PNCA2027/` |
 
 ### 1.2 Formas de Ingresar a Comprobantes v2
 * **En el equipo servidor**: Abrí [http://localhost:8086/](http://localhost:8086/) (o ejecutá `iniciar_servidor.bat` si lo cerraste manualmente).
@@ -143,9 +142,6 @@ Ocurre cuando Google Drive para Escritorio todavía no descargó el archivo loca
 
 ### ¿Si "elimino" un comprobante en la página Registrar, se borra para siempre?
 No. Solo se marca como **`Inactivo`** para preservar el historial completo de auditoría. Podés verlo filtrando por `Solo Inactivos` y reactivarlo con el botón **`↺`**.
-
-### ¿Puedo usar la versión vieja (`comprobantes_para_web`) y la nueva (`comprobantes_v2`) al mismo tiempo?
-Sí. La versión de producción funciona en el puerto **`8085`** sin tocar PostgreSQL, y `comprobantes_v2` funciona en el puerto **`8086`** con su propia base PostgreSQL.
 
 ---
 
@@ -297,3 +293,10 @@ Esta sección resume el recorrido completo de un comprobante desde que se guarda
    - El sistema calcula automáticamente los descuentos (1, 3 o 4 unidades al 50% al llegar a 10, 15 o 20+ unidades, y 25% o 30% al resto), el **Total PVP**, la **Seña (50%)** y la **Ganancia Estimada**.
    - Podés **Guardar Borrador**, **Descargar Imagen** o **Enviar por WhatsApp**.
 3. **Mis Borradores**: Alterná entre vista de **Tarjetas**, **Tabla** o **Resumen**, abrí cualquier borrador para editarlo o archivalo sin borrarlo definitivamente.
+
+---
+
+## Actualización de Uso (20/12/2026)
+
+* **Portada del Portal (`index.html`):** el **Resumen de la última campaña** permite pulsar **Personas con comprobantes** o **Personas con pedidos** para ver al instante quiénes tienen diferencias en la campaña vigente.
+* **Facturas en Historial:** el cálculo muestra `Total a Pagar`, `Seña (-$seña)` y el saldo final `A Pagar`, con códigos de productos enriquecidos desde el catálogo.
