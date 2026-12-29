@@ -3,6 +3,7 @@ const path = require('path');
 const XLSX = require('xlsx');
 
 const CAMBIOS_DIR = 'G:\\.shortcut-targets-by-id\\1TCwvDPYSvp6HJ_dn2uIPsV0AOxMGJPTA\\271026 Perla Negra\\04 CAMBIOS';
+const MIN_LOTE_ENVIO = '20261101'; // Por ahora solo desde noviembre 2026 en adelante para pruebas
 
 function parseYyyymmddToIso(folderName) {
   const m = String(folderName || '').trim().match(/^(\d{4})(\d{2})(\d{2})$/);
@@ -167,7 +168,7 @@ async function importarCambiosDesdeDrive(db, baseDir = CAMBIOS_DIR, loteFiltro =
   const subcarpetas = entries
     .filter(e => e.isDirectory() && /^\d{8}$/.test(e.name))
     .map(e => e.name)
-    .filter(name => !loteFiltro || name === String(loteFiltro).trim())
+    .filter(name => (!loteFiltro ? name >= MIN_LOTE_ENVIO : name === String(loteFiltro).trim()))
     .sort()
     .reverse();
 

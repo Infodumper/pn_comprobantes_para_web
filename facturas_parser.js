@@ -1,4 +1,5 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
@@ -191,12 +192,14 @@ function extraerTokensCodigoOcr(rawText) {
   return Array.from(tokens);
 }
 
-function matchDescWindow(group, textWords) {
+function matchDescWindow(group, textWords, blockedSpans = null) {
   if (!group.tokens.length || !textWords.length) return null;
-  const winSize = Math.min(textWords.length, group.tokens.length + 5);
+  const winSize = Math.min(textWords.length, group.tokens.length + 3);
+  const isBlocked = (idx) => blockedSpans && blockedSpans.some(sp => idx >= sp.start && idx < sp.end);
   let best = null;
 
   for (let start = 0; start <= textWords.length - 1; start++) {
+    if (isBlocked(start)) continue;
     const end = Math.min(textWords.length, start + winSize);
     const slice = textWords.slice(start, end);
     let matchedWeight = 0;
@@ -207,7 +210,7 @@ function matchDescWindow(group, textWords) {
       let bestWordScore = 0;
       let bestPos = -1;
       for (let k = 0; k < slice.length; k++) {
-        if (usedPos.has(k)) continue;
+        if (usedPos.has(k) || isBlocked(start + k)) continue;
         const w = slice[k];
         if (w === tk.word) {
           bestWordScore = 1.0;
@@ -219,15 +222,19 @@ function matchDescWindow(group, textWords) {
           if (d === 1 && 0.85 > bestWordScore) {
             bestWordScore = 0.85;
             bestPos = k;
+          } else if (tk.word.length >= 7 && w.length >= 6 && d === 2 && 0.72 > bestWordScore) {
+            bestWordScore = 0.72;
+            bestPos = k;
           } else if (tk.word.length >= 6 && (tk.word.includes(w) || w.includes(tk.word)) && w.length >= 4 && 0.75 > bestWordScore) {
             bestWordScore = 0.75;
             bestPos = k;
           }
         }
-        // Palabra partida por OCR en dos tokens contiguos (ej. "ES" + "ENDOR" vs "ESPLENDOR")
-        if (k + 1 < slice.length && !usedPos.has(k + 1) && tk.word.length >= 6) {
+        // Palabra partida por OCR en dos tokens contiguos (ej. "D"+"IE" vs "DIJE", "ES"+"ENDOR" vs "ESPLENDOR")
+        if (k + 1 < slice.length && !usedPos.has(k + 1) && !isBlocked(start + k + 1) && tk.word.length >= 4) {
           const joined = w + slice[k + 1];
-          if (Math.abs(joined.length - tk.word.length) <= 2 && simpleEditDist(tk.word, joined) <= 2 && 0.8 > bestWordScore) {
+          const maxDist = tk.word.length >= 6 ? 2 : 1;
+          if (Math.abs(joined.length - tk.word.length) <= maxDist && simpleEditDist(tk.word, joined) <= maxDist && 0.8 > bestWordScore) {
             bestWordScore = 0.8;
             bestPos = k;
           }
@@ -236,16 +243,25 @@ function matchDescWindow(group, textWords) {
       if (bestWordScore > 0) {
         matchedWeight += tk.weight * bestWordScore;
         if (bestPos >= 0) usedPos.add(bestPos);
-        if (!tk.generic && bestWordScore >= 0.75) specificMatched++;
+        if (!tk.generic && bestWordScore >= 0.72) specificMatched++;
       }
     }
 
     const recall = group.totalWeight > 0 ? matchedWeight / group.totalWeight : 0;
-    if (!best || recall > best.recall || (recall === best.recall && specificMatched > best.specificMatched)) {
-      const posArr = Array.from(usedPos);
-      const spanStart = posArr.length ? start + Math.min(...posArr) : start;
-      const spanEnd = posArr.length ? start + Math.max(...posArr) + 1 : end;
-      best = { recall, specificMatched, start: spanStart, end: spanEnd };
+    const posArr = Array.from(usedPos);
+    const spanStart = posArr.length ? start + Math.min(...posArr) : start;
+    const spanEnd = posArr.length ? start + Math.max(...posArr) + 1 : end;
+    const spanLen = spanEnd - spanStart;
+    // Penalizar ventanas estiradas que invaden descripciones vecinas
+    const compactness = recall - 0.02 * Math.max(0, spanLen - group.tokens.length);
+    if (
+      !best ||
+      compactness > best.compactness + 1e-6 ||
+      (Math.abs(compactness - best.compactness) <= 1e-6 &&
+        (recall > best.recall ||
+          (recall === best.recall && (spanLen < best.spanLen || (spanLen === best.spanLen && specificMatched > best.specificMatched)))))
+    ) {
+      best = { recall, compactness, specificMatched, start: spanStart, end: spanEnd, spanLen };
     }
   }
 
@@ -376,15 +392,25 @@ function extraerItemsConCatalogo(rawText, catalogoIndex) {
   descMatches.sort((a, b) => b.score - a.score);
 
   for (const dm of descMatches) {
-    const { group, hit } = dm;
+    const { group, hasPrice } = dm;
+    let hit = dm.hit;
     if (acceptedDescNorms.has(group.normDesc)) continue;
-    // Evitar solapar la misma frase de la factura con otro producto similar
-    const overlaps = usedSpans.some(sp => {
-      const inter = Math.min(sp.end, hit.end) - Math.max(sp.start, hit.start);
-      const minLen = Math.min(sp.end - sp.start, hit.end - hit.start);
+    // Evitar solapar la misma frase de la factura con otro producto similar;
+    // si solapa, reintentar buscando fuera de los spans ya ocupados (para renglones vecinos similares).
+    const checkOverlap = (h) => usedSpans.some(sp => {
+      const inter = Math.min(sp.end, h.end) - Math.max(sp.start, h.start);
+      const minLen = Math.min(sp.end - sp.start, h.end - h.start);
       return inter > 0 && (inter / Math.max(1, minLen)) >= 0.55;
     });
-    if (overlaps) continue;
+    if (checkOverlap(hit)) {
+      const altHit = matchDescWindow(group, textWords, usedSpans);
+      const altOk = altHit && (
+        (altHit.recall >= 0.80 && altHit.specificMatched >= 2)
+        || (altHit.recall >= 0.74 && altHit.specificMatched >= 1 && hasPrice && group.tokens.length >= 3)
+      );
+      if (!altOk || checkOverlap(altHit)) continue;
+      hit = altHit;
+    }
 
     usedSpans.push({ start: hit.start, end: hit.end });
     acceptedDescNorms.add(group.normDesc);
@@ -443,7 +469,7 @@ function runOcrOnFolder(folderPath) {
     execFile(
       'powershell',
       ['-ExecutionPolicy', 'Bypass', '-NoProfile', '-File', scriptPath, '-FolderPath', folderPath],
-      { maxBuffer: 25 * 1024 * 1024, timeout: 180000 },
+      { maxBuffer: 25 * 1024 * 1024, timeout: 600000 },
       (err, stdout) => {
         if (err) return reject(err);
         try {
@@ -778,10 +804,19 @@ async function cargarIndiceCatalogo(db) {
   }
 }
 
-async function escanearEImportarFacturas(db, facturasRootDir, campanaFiltro = '') {
+async function escanearEImportarFacturas(db, facturasRootDir, campanaFiltro = '', opts = {}) {
+  const soloNuevas = opts.soloNuevas !== false;
   await asegurarTablaHistorialFacturas(db);
   if (!facturasRootDir || !fs.existsSync(facturasRootDir)) {
-    return { ok: false, error: 'Carpeta de facturas no encontrada', procesadas: 0 };
+    return { ok: false, error: 'Carpeta de facturas no encontrada', procesadas: 0, insertadas: 0, actualizadas: 0, omitidas: 0 };
+  }
+
+  let existentesSet = new Set();
+  if (soloNuevas) {
+    try {
+      const rEx = await db.query(`SELECT archivo FROM pedidos.historial_facturas WHERE estado = 'activo'`);
+      existentesSet = new Set(rEx.rows.map(r => String(r.archivo || '').replace(/\\/g, '/')));
+    } catch (_) {}
   }
 
   const catalogoIndex = await cargarIndiceCatalogo(db);
@@ -800,21 +835,41 @@ async function escanearEImportarFacturas(db, facturasRootDir, campanaFiltro = ''
   let procesadas = 0;
   let insertadas = 0;
   let actualizadas = 0;
+  let omitidas = 0;
   const errores = [];
 
   for (const folder of foldersToScan) {
-    const files = fs.readdirSync(folder.dir).filter(f => {
+    const allFiles = fs.readdirSync(folder.dir).filter(f => {
       const ext = path.extname(f).toLowerCase();
       return FACTURAS_EXTS.has(ext) && fs.statSync(path.join(folder.dir, f)).isFile();
     });
+    if (!allFiles.length) continue;
+
+    const files = soloNuevas
+      ? allFiles.filter(f => !existentesSet.has(`${folder.relPrefix}/${f}`.replace(/\\/g, '/')))
+      : allFiles;
+    omitidas += allFiles.length - files.length;
     if (!files.length) continue;
 
     let ocrMap = {};
+    let tmpDir = null;
     try {
-      ocrMap = await runOcrOnFolder(folder.dir);
+      let dirParaOcr = folder.dir;
+      if (files.length < allFiles.length) {
+        tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pnca-fac-'));
+        for (const f of files) {
+          fs.copyFileSync(path.join(folder.dir, f), path.join(tmpDir, f));
+        }
+        dirParaOcr = tmpDir;
+      }
+      ocrMap = await runOcrOnFolder(dirParaOcr);
     } catch (err) {
       errores.push({ carpeta: folder.relPrefix, error: err.message });
       continue;
+    } finally {
+      if (tmpDir) {
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+      }
     }
 
     for (const fileName of files) {
@@ -897,7 +952,7 @@ async function escanearEImportarFacturas(db, facturasRootDir, campanaFiltro = ''
     }
   }
 
-  return { ok: true, procesadas, insertadas, actualizadas, errores };
+  return { ok: true, procesadas, insertadas, actualizadas, omitidas, errores };
 }
 
 module.exports = {

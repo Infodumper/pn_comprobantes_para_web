@@ -16,6 +16,11 @@ const {
   compareCampanasNnAA
 } = require('./parsers.js');
 
+const {
+  calcularUd50Correspondientes,
+  obtenerUnidadesBaseCampana
+} = require('./ud50_reglas.js');
+
 let db = null;
 
 function parseJsonBody(req) {
@@ -150,6 +155,165 @@ function puntajeCoincidenciaNombre(nombrePedido, nombreComp) {
   if (tP[0] === tC[0]) score += 20;
   if (tP[0] === tC[0] && tP[1] === tC[1]) score += 15;
   return score;
+}
+
+function normalizarTextoEnvio(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function levenshteinEnvio(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  if (Math.abs(m - n) > 3) return 4;
+  let prev = new Array(n + 1);
+  let curr = new Array(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[n];
+}
+
+function puntajeSimilitudEnvio(nombreCliente, nombreCandidato) {
+  const normA = normalizarTextoEnvio(nombreCliente);
+  const normB = normalizarTextoEnvio(nombreCandidato);
+  if (!normA || !normB) return 0;
+  if (normA === normB) return 1000;
+
+  const tA = normA.split(' ').filter(t => t.length >= 2);
+  const tB = normB.split(' ').filter(t => t.length >= 2);
+  if (!tA.length || !tB.length) return 0;
+
+  let score = 0;
+  let exactMatches = 0;
+  let fuzzyMatches = 0;
+
+  for (let i = 0; i < tA.length; i++) {
+    const a = tA[i];
+    const esApellido = i === 0;
+    if (tB.includes(a)) {
+      exactMatches++;
+      score += esApellido ? 140 : 100;
+      continue;
+    }
+    let bestTok = 0;
+    for (const b of tB) {
+      if (a.length >= 4 && b.length >= 4) {
+        if (a.startsWith(b) || b.startsWith(a)) {
+          bestTok = Math.max(bestTok, esApellido ? 85 : 65);
+        } else {
+          const dist = levenshteinEnvio(a, b);
+          const maxLen = Math.max(a.length, b.length);
+          if (dist === 1) bestTok = Math.max(bestTok, esApellido ? 90 : 70);
+          else if (dist === 2 && maxLen >= 6) bestTok = Math.max(bestTok, esApellido ? 55 : 40);
+        }
+      }
+    }
+    if (bestTok > 0) {
+      fuzzyMatches++;
+      score += bestTok;
+    }
+  }
+
+  if (exactMatches >= 2) score += 120;
+  else if (exactMatches === 1 && fuzzyMatches >= 1) score += 70;
+
+  // Bigram Dice fallback para desempate fino
+  const bigrams = (s) => {
+    const clean = s.replace(/\s+/g, '');
+    const set = new Set();
+    for (let i = 0; i < clean.length - 1; i++) set.add(clean.slice(i, i + 2));
+    return set;
+  };
+  const bgA = bigrams(normA);
+  const bgB = bigrams(normB);
+  if (bgA.size > 0 && bgB.size > 0) {
+    let inter = 0;
+    for (const g of bgA) if (bgB.has(g)) inter++;
+    const dice = (2 * inter) / (bgA.size + bgB.size);
+    score += Math.round(dice * 30);
+  }
+
+  return score;
+}
+
+function esLocalidadFueraMdp(localidad, provincia) {
+  const loc = normalizarTextoEnvio(localidad);
+  const prov = normalizarTextoEnvio(provincia);
+  if (loc) {
+    return loc !== 'MAR DEL PLATA' && loc !== 'MDP' && !loc.includes('MAR DEL PLATA');
+  }
+  if (prov) {
+    return prov !== 'BUENOS AIRES' && prov !== 'BS AS' && prov !== 'PROVINCIA DE BUENOS AIRES';
+  }
+  return false;
+}
+
+async function obtenerSugerenciasEnvio(db, nombreCliente, queryFiltro = '', limit = 10, descartadosSet = null) {
+  if (!db) return [];
+  const res = await db.query(
+    `SELECT UPPER(TRIM(destinatario)) AS destinatario,
+            ARRAY_AGG(DISTINCT campana ORDER BY campana DESC) AS campanas,
+            MAX(NULLIF(TRIM(provincia), '')) AS provincia,
+            MAX(NULLIF(TRIM(sucursal), '')) AS sucursal,
+            MAX(NULLIF(TRIM(direccion), '')) AS direccion,
+            COUNT(*)::int AS envios_count
+     FROM logistica.pdf_correo
+     WHERE destinatario IS NOT NULL AND TRIM(destinatario) <> ''
+     GROUP BY UPPER(TRIM(destinatario))`
+  );
+
+  const qNorm = normalizarTextoEnvio(queryFiltro);
+  const qTokens = qNorm ? qNorm.split(' ').filter(Boolean) : [];
+
+  const list = [];
+  for (const row of res.rows) {
+    const dest = row.destinatario || '';
+    if (!dest) continue;
+    if (!qNorm && descartadosSet && descartadosSet.has(dest)) continue;
+    if (qTokens.length > 0) {
+      const hay = normalizarTextoEnvio(`${dest} ${row.provincia || ''} ${row.sucursal || ''}`);
+      if (!qTokens.every(t => hay.includes(t))) continue;
+    }
+    const score = nombreCliente ? puntajeSimilitudEnvio(nombreCliente, dest) : 0;
+    list.push({
+      destinatario: dest,
+      campanas: Array.isArray(row.campanas) ? row.campanas : [],
+      provincia: row.provincia || '',
+      sucursal: row.sucursal || '',
+      direccion: row.direccion || '',
+      envios_count: Number(row.envios_count) || 0,
+      score
+    });
+  }
+
+  list.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.envios_count !== a.envios_count) return b.envios_count - a.envios_count;
+    return a.destinatario.localeCompare(b.destinatario, 'es');
+  });
+
+  const maxItems = Math.max(1, Math.min(50, Number(limit) || 10));
+  if (!qNorm && nombreCliente) {
+    const conScore = list.filter(x => x.score >= 25);
+    return (conScore.length > 0 ? conScore : list).slice(0, maxItems);
+  }
+  return list.slice(0, maxItems);
 }
 
 async function adjuntarSenasAPedidos(db, pedidos) {
@@ -3055,6 +3219,114 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     return true;
   }
 
+  // GET /api/unidades-50/reglas — Reglas de cantidades_ud_50
+  if (apiPath === '/api/unidades-50/reglas' && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const incluirInactivos = parsedUrl.searchParams.get('incluir_inactivos') === '1';
+      const sql = incluirInactivos
+        ? `SELECT id, campana_inicio, para_una_ud_50, para_dos_ud_50, para_tres_ud_50, rango_ud_50, estado, created_at, updated_at
+           FROM pedidos.cantidades_ud_50`
+        : `SELECT id, campana_inicio, para_una_ud_50, para_dos_ud_50, para_tres_ud_50, rango_ud_50, estado, created_at, updated_at
+           FROM pedidos.cantidades_ud_50
+           WHERE estado = 'activo'`;
+      const resDb = await db.query(sql);
+      const reglas = resDb.rows.sort((a, b) => compareCampanasNnAA(a.campana_inicio, b.campana_inicio));
+      sendJson(200, { ok: true, reglas });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // POST /api/unidades-50/reglas — Crear regla en pedidos.cantidades_ud_50
+  if (apiPath === '/api/unidades-50/reglas' && req.method === 'POST') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const body = await parseJsonBody(req);
+      const campanaInicio = normalizarCampanaEntrega(body.campana_inicio || '');
+      const p1 = parseInt(body.para_una_ud_50 ?? body.primera_ud_50, 10);
+      const p2 = parseInt(body.para_dos_ud_50 ?? body.segunda_ud_50, 10);
+      const p3 = parseInt(body.para_tres_ud_50 ?? body.tercera_ud_50, 10);
+      const rango = parseInt(body.rango_ud_50, 10);
+      if (!campanaInicio || !/^\d{4}$/.test(campanaInicio)) {
+        sendJson(400, { ok: false, error: 'campana_inicio inválida (formato nnAA, ej: 1026)' });
+        return true;
+      }
+      if (!(p1 > 0 && p2 > p1 && p3 > p2 && rango > 0)) {
+        sendJson(400, { ok: false, error: 'Los umbrales deben ser enteros crecientes > 0 y rango_ud_50 > 0' });
+        return true;
+      }
+      const resIns = await db.query(
+        `INSERT INTO pedidos.cantidades_ud_50
+           (campana_inicio, para_una_ud_50, para_dos_ud_50, para_tres_ud_50, rango_ud_50)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, campana_inicio, para_una_ud_50, para_dos_ud_50, para_tres_ud_50, rango_ud_50, estado, created_at, updated_at`,
+        [campanaInicio, p1, p2, p3, rango]
+      );
+      sendJson(201, { ok: true, regla: resIns.rows[0] });
+    } catch (err) {
+      const status = err.code === '23505' ? 409 : 500;
+      sendJson(status, { ok: false, error: err.code === '23505' ? 'Ya existe una regla activa para esa campaña de inicio' : err.message });
+    }
+    return true;
+  }
+
+  // PUT /api/unidades-50/reglas/:id — Actualizar regla en pedidos.cantidades_ud_50
+  const mPutReglaUd50 = apiPath.match(/^\/api\/unidades-50\/reglas\/(\d+)$/);
+  if (mPutReglaUd50 && req.method === 'PUT') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const id = parseInt(mPutReglaUd50[1], 10);
+      const body = await parseJsonBody(req);
+      const campanaInicio = normalizarCampanaEntrega(body.campana_inicio || '');
+      const p1 = parseInt(body.para_una_ud_50 ?? body.primera_ud_50, 10);
+      const p2 = parseInt(body.para_dos_ud_50 ?? body.segunda_ud_50, 10);
+      const p3 = parseInt(body.para_tres_ud_50 ?? body.tercera_ud_50, 10);
+      const rango = parseInt(body.rango_ud_50, 10);
+      if (!campanaInicio || !/^\d{4}$/.test(campanaInicio)) {
+        sendJson(400, { ok: false, error: 'campana_inicio inválida (formato nnAA)' });
+        return true;
+      }
+      if (!(p1 > 0 && p2 > p1 && p3 > p2 && rango > 0)) {
+        sendJson(400, { ok: false, error: 'Los umbrales deben ser enteros crecientes > 0 y rango_ud_50 > 0' });
+        return true;
+      }
+      const resUpd = await db.query(
+        `UPDATE pedidos.cantidades_ud_50
+         SET campana_inicio = $1, para_una_ud_50 = $2, para_dos_ud_50 = $3,
+             para_tres_ud_50 = $4, rango_ud_50 = $5, updated_at = NOW()
+         WHERE id = $6
+         RETURNING id, campana_inicio, para_una_ud_50, para_dos_ud_50, para_tres_ud_50, rango_ud_50, estado, created_at, updated_at`,
+        [campanaInicio, p1, p2, p3, rango, id]
+      );
+      if (!resUpd.rows.length) { sendJson(404, { ok: false, error: 'Regla no encontrada' }); return true; }
+      sendJson(200, { ok: true, regla: resUpd.rows[0] });
+    } catch (err) {
+      const status = err.code === '23505' ? 409 : 500;
+      sendJson(status, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // DELETE /api/unidades-50/reglas/:id — Borrado lógico
+  const mDelReglaUd50 = apiPath.match(/^\/api\/unidades-50\/reglas\/(\d+)$/);
+  if (mDelReglaUd50 && req.method === 'DELETE') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const id = parseInt(mDelReglaUd50[1], 10);
+      const resDel = await db.query(
+        `UPDATE pedidos.cantidades_ud_50 SET estado = 'inactivo', updated_at = NOW() WHERE id = $1 RETURNING id`,
+        [id]
+      );
+      if (!resDel.rows.length) { sendJson(404, { ok: false, error: 'Regla no encontrada' }); return true; }
+      sendJson(200, { ok: true, id });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
   // GET /api/logistica/datos-envio?q=...
   if (apiPath === '/api/logistica/datos-envio' && req.method === 'GET') {
     if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
@@ -3153,71 +3425,109 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
   if (apiPath === '/api/logistica/escanear-pdf-correo' && req.method === 'POST') {
     if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
     try {
+      const body = await parseJsonBody(req).catch(() => ({}));
       const { PDFParse } = require('pdf-parse');
-      const campana = '1126';
-      const dirPath = 'G:\\.shortcut-targets-by-id\\1TCwvDPYSvp6HJ_dn2uIPsV0AOxMGJPTA\\271026 Perla Negra\\05 ENVÍOS\\1126';
-      if (!fs.existsSync(dirPath)) {
-        sendJson(404, { ok: false, error: `No se encontró la carpeta: ${dirPath}` });
+      const campanaReq = body && body.campana ? normalizarCampanaEntrega(body.campana) : '';
+
+      if (!fs.existsSync(ENVIOS_DRIVE_DIR_ROOT)) {
+        sendJson(404, { ok: false, error: `No se encontró la carpeta: ${ENVIOS_DRIVE_DIR_ROOT}` });
         return true;
       }
-      const files = fs.readdirSync(dirPath).filter(f => f.toLowerCase().endsWith('.pdf'));
-      let procesados = 0;
 
-      for (const file of files) {
-        const buf = fs.readFileSync(path.join(dirPath, file));
-        const parser = new PDFParse(new Uint8Array(buf));
-        const result = await parser.getText();
-        const pages = Array.isArray(result.pages) && result.pages.length > 0
-          ? result.pages.map(p => p.text || '')
-          : String(result.text || '').split(/\f/).filter(t => t.trim());
-
-        for (let idx = 0; idx < pages.length; idx++) {
-          const raw = pages[idx] || '';
-          const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-
-          let remitente = '';
-          const remIdx = lines.findIndex(l => /^REMITENTE$/i.test(l));
-          if (remIdx >= 0 && lines[remIdx + 1]) remitente = lines[remIdx + 1];
-
-          const tnMatch = raw.match(/\bTN\s+([A-Z0-9]+)/i);
-          const tn = tnMatch ? tnMatch[1].trim() : '';
-
-          const ttMatch = raw.match(/\bT\s*&\s*T\s*:?\s*((?=.*\d)[A-Z0-9]{8,})/i) || raw.match(/\b([A-Z]{2}\d{9}[A-Z]{2})\b/);
-          const tt = ttMatch ? ttMatch[1].trim().toUpperCase() : '';
-
-          let destinatario = '', direccion = '', codigo_postal = '', sucursal = '', provincia = '';
-          const destIdx = lines.findIndex(l => /^DESTINATARIO$/i.test(l));
-          if (destIdx >= 0) {
-            destinatario = (lines[destIdx + 1] || '').trim().toUpperCase();
-            direccion = lines[destIdx + 2] || '';
-            const cpLineIdx = lines.findIndex((l, i) => i > destIdx && /^CP\s*:/i.test(l));
-            if (cpLineIdx >= 0) {
-              codigo_postal = lines[cpLineIdx].replace(/^CP\s*:\s*/i, '').trim();
-              sucursal = lines[cpLineIdx + 1] || '';
-              provincia = lines[cpLineIdx + 2] || '';
-            }
-          }
-
-          await db.query(
-            `INSERT INTO logistica.pdf_correo
-              (campana, archivo, pagina, remitente, destinatario, direccion, codigo_postal, sucursal, provincia, tn, tt)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-             ON CONFLICT (campana, archivo, pagina) DO UPDATE SET
-               remitente = EXCLUDED.remitente,
-               destinatario = EXCLUDED.destinatario,
-               direccion = EXCLUDED.direccion,
-               codigo_postal = EXCLUDED.codigo_postal,
-               sucursal = EXCLUDED.sucursal,
-               provincia = EXCLUDED.provincia,
-               tn = EXCLUDED.tn,
-               tt = EXCLUDED.tt`,
-            [campana, file, idx + 1, remitente, destinatario, direccion, codigo_postal, sucursal, provincia, tn, tt]
-          );
-          procesados++;
-        }
+      const carpetasAEscanear = [];
+      const entries = fs.readdirSync(ENVIOS_DRIVE_DIR_ROOT, { withFileTypes: true });
+      for (const ent of entries) {
+        if (!ent.isDirectory()) continue;
+        const normCamp = normalizarCampanaEntrega(ent.name);
+        if (!normCamp) continue;
+        if (campanaReq && normCamp !== campanaReq) continue;
+        carpetasAEscanear.push({ campana: normCamp, dirPath: path.join(ENVIOS_DRIVE_DIR_ROOT, ent.name) });
       }
 
-      sendJson(200, { ok: true, campana, archivos: files.length, paginas: procesados });
+      if (carpetasAEscanear.length === 0) {
+        sendJson(404, { ok: false, error: campanaReq ? `No se encontró carpeta para campaña ${campanaReq}` : 'No se encontraron carpetas de campañas en 05 ENVÍOS' });
+        return true;
+      }
+
+      let totalArchivos = 0;
+      let totalPaginas = 0;
+      const detalleCampanas = [];
+
+      for (const item of carpetasAEscanear) {
+        const files = fs.readdirSync(item.dirPath).filter(f => f.toLowerCase().endsWith('.pdf'));
+        let procesadosCamp = 0;
+
+        for (const file of files) {
+          try {
+            const buf = fs.readFileSync(path.join(item.dirPath, file));
+            const parser = new PDFParse(new Uint8Array(buf));
+            const result = await parser.getText();
+            const pages = Array.isArray(result.pages) && result.pages.length > 0
+              ? result.pages.map(p => p.text || '')
+              : String(result.text || '').split(/\f/).filter(t => t.trim());
+
+            for (let idx = 0; idx < pages.length; idx++) {
+              const raw = pages[idx] || '';
+              const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+
+              let remitente = '';
+              const remIdx = lines.findIndex(l => /^REMITENTE$/i.test(l));
+              if (remIdx >= 0 && lines[remIdx + 1]) remitente = lines[remIdx + 1];
+
+              const tnMatch = raw.match(/\bTN\s+([A-Z0-9]+)/i);
+              const tn = tnMatch ? tnMatch[1].trim() : '';
+
+              const ttMatch = raw.match(/\bT\s*&\s*T\s*:?\s*((?=.*\d)[A-Z0-9]{8,})/i) || raw.match(/\b([A-Z]{2}\d{9}[A-Z]{2})\b/);
+              const tt = ttMatch ? ttMatch[1].trim().toUpperCase() : '';
+
+              let destinatario = '', direccion = '', codigo_postal = '', sucursal = '', provincia = '';
+              const destIdx = lines.findIndex(l => /^DESTINATARIO$/i.test(l));
+              if (destIdx >= 0) {
+                destinatario = (lines[destIdx + 1] || '').trim().toUpperCase();
+                direccion = lines[destIdx + 2] || '';
+                const cpLineIdx = lines.findIndex((l, i) => i > destIdx && /^CP\s*:/i.test(l));
+                if (cpLineIdx >= 0) {
+                  codigo_postal = lines[cpLineIdx].replace(/^CP\s*:\s*/i, '').trim();
+                  sucursal = lines[cpLineIdx + 1] || '';
+                  provincia = lines[cpLineIdx + 2] || '';
+                }
+              }
+
+              if (!destinatario && !tt && !tn) continue;
+
+              await db.query(
+                `INSERT INTO logistica.pdf_correo
+                  (campana, archivo, pagina, remitente, destinatario, direccion, codigo_postal, sucursal, provincia, tn, tt)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+                 ON CONFLICT (campana, archivo, pagina) DO UPDATE SET
+                   remitente = EXCLUDED.remitente,
+                   destinatario = EXCLUDED.destinatario,
+                   direccion = EXCLUDED.direccion,
+                   codigo_postal = EXCLUDED.codigo_postal,
+                   sucursal = EXCLUDED.sucursal,
+                   provincia = EXCLUDED.provincia,
+                   tn = EXCLUDED.tn,
+                   tt = EXCLUDED.tt`,
+                [item.campana, file, idx + 1, remitente, destinatario, direccion, codigo_postal, sucursal, provincia, tn, tt]
+              );
+              procesadosCamp++;
+              totalPaginas++;
+            }
+            totalArchivos++;
+          } catch (fileErr) {
+            console.warn(`Aviso leyendo PDF envío ${item.campana}/${file}:`, fileErr.message);
+          }
+        }
+        detalleCampanas.push({ campana: item.campana, archivos: files.length, paginas: procesadosCamp });
+      }
+
+      sendJson(200, {
+        ok: true,
+        campana: campanaReq || 'TODAS',
+        archivos: totalArchivos,
+        paginas: totalPaginas,
+        detalle: detalleCampanas
+      });
     } catch (err) {
       sendJson(500, { ok: false, error: err.message });
     }
@@ -3784,11 +4094,11 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         let rows;
         if (q) {
           const resDb = await db.query(
-            `SELECT c.id, c.nro_cliente, c.nombre, c.telefono, c.dni, c.observaciones,
+            `SELECT c.id, c.nro_cliente, c.nombre, c.nombre_envio, c.telefono, c.dni, c.observaciones,
                     ult.ultimo_lider, ult.ultima_campana
              FROM clientes c
              ${lateralUltSql}
-             WHERE c.nombre ILIKE $1 OR c.dni ILIKE $1 OR CAST(c.nro_cliente AS TEXT) ILIKE $1
+             WHERE c.nombre ILIKE $1 OR c.nombre_envio ILIKE $1 OR c.dni ILIKE $1 OR CAST(c.nro_cliente AS TEXT) ILIKE $1
              ORDER BY CASE WHEN c.nombre ILIKE $2 THEN 1 ELSE 2 END, c.nombre ASC
              LIMIT 50`,
             [`%${q}%`, `${q}%`]
@@ -3796,7 +4106,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
           rows = resDb.rows;
         } else {
           const resDb = await db.query(
-            `SELECT c.id, c.nro_cliente, c.nombre, c.telefono, c.dni, c.observaciones,
+            `SELECT c.id, c.nro_cliente, c.nombre, c.nombre_envio, c.telefono, c.dni, c.observaciones,
                     ult.ultimo_lider, ult.ultima_campana
              FROM clientes c
              ${lateralUltSql}
@@ -3916,6 +4226,119 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     }
     const clientes = getJsonFile(CLIENTES_FILE, []);
     sendJson(200, { ok: true, clientes, total: clientes.length });
+    return true;
+  }
+
+  // GET /api/clientes/sugerencias-envio?nombre=...&q=...&limit=...
+  if (apiPath === '/api/clientes/sugerencias-envio' && req.method === 'GET') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const nombre = (parsedUrl.searchParams.get('nombre') || '').trim();
+      const q = (parsedUrl.searchParams.get('q') || '').trim();
+      const limit = parseInt(parsedUrl.searchParams.get('limit') || '12', 10) || 12;
+      const sugerencias = await obtenerSugerenciasEnvio(db, nombre, q, limit);
+      sendJson(200, { ok: true, sugerencias });
+    } catch (err) {
+      console.error('Error en GET /api/clientes/sugerencias-envio:', err);
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // PUT /api/clientes/nombre-envio
+  if (apiPath === '/api/clientes/nombre-envio' && req.method === 'PUT') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const body = await parseJsonBody(req);
+      const id = body.id != null && /^\d+$/.test(String(body.id)) ? parseInt(body.id, 10) : null;
+      const nro = body.nro_cliente != null && /^\d+$/.test(String(body.nro_cliente)) ? parseInt(body.nro_cliente, 10) : null;
+      const nombre = String(body.nombre || '').trim();
+      const nombreEnvioRaw = String(body.nombre_envio || '').trim();
+      const nombreEnvioVal = nombreEnvioRaw ? nombreEnvioRaw.toUpperCase() : null;
+
+      let cliRow = null;
+      if (id) {
+        const r = await db.query('SELECT id, nro_cliente, nombre FROM public.clientes WHERE id = $1 LIMIT 1', [id]);
+        if (r.rows.length) cliRow = r.rows[0];
+      }
+      if (!cliRow && nro) {
+        const r = await db.query('SELECT id, nro_cliente, nombre FROM public.clientes WHERE nro_cliente = $1 LIMIT 1', [nro]);
+        if (r.rows.length) cliRow = r.rows[0];
+      }
+      if (!cliRow && nombre) {
+        const r = await db.query(
+          'SELECT id, nro_cliente, nombre FROM public.clientes WHERE UPPER(TRIM(nombre)) = UPPER($1) ORDER BY id LIMIT 1',
+          [nombre]
+        );
+        if (r.rows.length) cliRow = r.rows[0];
+      }
+
+      if (!cliRow) {
+        sendJson(404, { ok: false, error: 'Cliente no encontrado en public.clientes' });
+        return true;
+      }
+
+      const upd = await db.query(
+        'UPDATE public.clientes SET nombre_envio = $1 WHERE id = $2 RETURNING id, nro_cliente, nombre, nombre_envio',
+        [nombreEnvioVal, cliRow.id]
+      );
+      sendJson(200, { ok: true, cliente: upd.rows[0] });
+    } catch (err) {
+      console.error('Error en PUT /api/clientes/nombre-envio:', err);
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
+  // POST /api/clientes/envio-descartar
+  if (apiPath === '/api/clientes/envio-descartar' && req.method === 'POST') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const body = await parseJsonBody(req);
+      const id = body.id != null && /^\d+$/.test(String(body.id)) ? parseInt(body.id, 10) : null;
+      const nro = body.nro_cliente != null && /^\d+$/.test(String(body.nro_cliente)) ? parseInt(body.nro_cliente, 10) : null;
+      const nombre = String(body.nombre || '').trim();
+      const destinatario = String(body.destinatario || '').trim().toUpperCase();
+      const restaurar = Boolean(body.restaurar);
+
+      if (!destinatario) {
+        sendJson(400, { ok: false, error: 'destinatario requerido' });
+        return true;
+      }
+
+      let cliRow = null;
+      if (id) {
+        const r = await db.query('SELECT id FROM public.clientes WHERE id = $1 LIMIT 1', [id]);
+        if (r.rows.length) cliRow = r.rows[0];
+      }
+      if (!cliRow && nro) {
+        const r = await db.query('SELECT id FROM public.clientes WHERE nro_cliente = $1 LIMIT 1', [nro]);
+        if (r.rows.length) cliRow = r.rows[0];
+      }
+      if (!cliRow && nombre) {
+        const r = await db.query(
+          'SELECT id FROM public.clientes WHERE UPPER(TRIM(nombre)) = UPPER($1) ORDER BY id LIMIT 1',
+          [nombre]
+        );
+        if (r.rows.length) cliRow = r.rows[0];
+      }
+      if (!cliRow) {
+        sendJson(404, { ok: false, error: 'Cliente no encontrado en public.clientes' });
+        return true;
+      }
+
+      const nuevoEstado = restaurar ? 'inactivo' : 'activo';
+      await db.query(
+        `INSERT INTO public.clientes_envio_descartados (id_cliente, destinatario, estado)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (id_cliente, destinatario) DO UPDATE SET estado = EXCLUDED.estado`,
+        [cliRow.id, destinatario, nuevoEstado]
+      );
+      sendJson(200, { ok: true, id_cliente: cliRow.id, destinatario, estado: nuevoEstado });
+    } catch (err) {
+      console.error('Error en POST /api/clientes/envio-descartar:', err);
+      sendJson(500, { ok: false, error: err.message });
+    }
     return true;
   }
 
@@ -5753,6 +6176,26 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     return true;
   }
 
+  const mCambioLote = apiPath.match(/^\/api\/cambios\/lote\/([A-Za-z0-9_-]+)$/);
+  if (mCambioLote && req.method === 'PUT') {
+    if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
+    try {
+      const lote = mCambioLote[1];
+      const b = await getJsonBody(req);
+      const guia = b.codigo_seguimiento_envio ? String(b.codigo_seguimiento_envio).trim().toUpperCase() : null;
+      const { rowCount } = await db.query(
+        `UPDATE pedidos.cambios
+         SET codigo_seguimiento_envio = $1, updated_at = NOW()
+         WHERE lote_envio = $2 AND estado = 'activo'`,
+        [guia, lote]
+      );
+      sendJson(200, { ok: true, lote_envio: lote, codigo_seguimiento_envio: guia || '', actualizados: rowCount });
+    } catch (err) {
+      sendJson(500, { ok: false, error: err.message });
+    }
+    return true;
+  }
+
   const mCambioId = apiPath.match(/^\/api\/cambios\/(\d+)$/);
   if (mCambioId && req.method === 'PUT') {
     if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
@@ -5849,8 +6292,9 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
     if (!db) { sendJson(503, { ok: false, error: 'DB no disponible' }); return true; }
     try {
       const body = await getJsonBody(req);
+      delete require.cache[require.resolve('./facturas_parser.js')];
       const { escanearEImportarFacturas } = require('./facturas_parser.js');
-      const result = await escanearEImportarFacturas(db, FACTURAS_DIR, body?.campana || '');
+      const result = await escanearEImportarFacturas(db, FACTURAS_DIR, body?.campana || '', { soloNuevas: !body?.forzar });
       sendJson(result.ok ? 200 : 400, result);
     } catch (err) {
       console.error('Error en POST /api/facturas/escanear:', err);
@@ -6225,14 +6669,14 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       let clienteLocal = null;
       if (nroNum) {
         const r = await db.query(
-          'SELECT id, nro_cliente, nombre, telefono, dni, observaciones, fecha_nacimiento FROM public.clientes WHERE nro_cliente = $1 LIMIT 1',
+          'SELECT id, nro_cliente, nombre, nombre_envio, telefono, dni, observaciones, fecha_nacimiento FROM public.clientes WHERE nro_cliente = $1 LIMIT 1',
           [nroNum]
         );
         if (r.rows.length) clienteLocal = r.rows[0];
       }
       if (!clienteLocal && nombreParam) {
         const r = await db.query(
-          'SELECT id, nro_cliente, nombre, telefono, dni, observaciones, fecha_nacimiento FROM public.clientes WHERE UPPER(TRIM(nombre)) = UPPER($1) OR nombre ILIKE $2 ORDER BY id LIMIT 1',
+          'SELECT id, nro_cliente, nombre, nombre_envio, telefono, dni, observaciones, fecha_nacimiento FROM public.clientes WHERE UPPER(TRIM(nombre)) = UPPER($1) OR nombre ILIKE $2 ORDER BY id LIMIT 1',
           [nombreParam, `%${nombreParam}%`]
         );
         if (r.rows.length) clienteLocal = r.rows[0];
@@ -6240,6 +6684,7 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
 
       const nroFinal = nroNum || (clienteLocal ? clienteLocal.nro_cliente : null);
       const nombreFinal = (clienteLocal && clienteLocal.nombre) || nombreParam || '';
+      const nombreEnvioFinal = (clienteLocal && clienteLocal.nombre_envio) ? String(clienteLocal.nombre_envio).trim() : '';
 
       const nombreConsulta = nombreFinal;
       const dniFinal = (clienteLocal && clienteLocal.dni) || '';
@@ -6411,6 +6856,16 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         }
         return best > 0;
       };
+      const normNombreEnvio = normalizarTextoEnvio(nombreEnvioFinal);
+      const matchEnvioCliente = (texto) => {
+        if (!texto) return false;
+        if (normNombreEnvio) {
+          const normTxt = normalizarTextoEnvio(texto);
+          if (normTxt === normNombreEnvio || normTxt.includes(normNombreEnvio)) return true;
+          if (puntajeCoincidenciaNombre(nombreEnvioFinal, texto) > 0) return true;
+        }
+        return matchNombreCliente(texto);
+      };
 
       // 4. Comprobantes (comprobantes_carpeta + manuales + ocr + portal)
       const resComps = await db.query(
@@ -6515,19 +6970,21 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       );
       const enviosArchivosVistos = new Set();
       for (const env of resEnvios.rows) {
-        if (!matchNombreCliente(env.destinatario)) continue;
+        if (!matchEnvioCliente(env.destinatario)) continue;
         const cObj = getCampObj(env.campana);
         if (!cObj) continue;
         enviosArchivosVistos.add(`${cObj.campana}|${String(env.archivo || '').toLowerCase()}`);
+        const paginaNum = Number(env.pagina) || 1;
+        const esPdf = String(env.archivo || '').toLowerCase().endsWith('.pdf');
         const previewUrl = env.archivo
-          ? `/api/logistica/envio-preview?campana=${encodeURIComponent(cObj.campana)}&archivo=${encodeURIComponent(env.archivo)}`
+          ? `/api/logistica/envio-preview?campana=${encodeURIComponent(cObj.campana)}&archivo=${encodeURIComponent(env.archivo)}${esPdf && paginaNum > 1 ? `#page=${paginaNum}` : ''}`
           : null;
         cObj.envios.push({
           fuente: 'Correo Argentino (etiqueta)',
           id_pdf_correo: env.id_pdf_correo,
           campana: cObj.campana,
           archivo: env.archivo || '',
-          pagina: Number(env.pagina) || 1,
+          pagina: paginaNum,
           remitente: env.remitente || '',
           destinatario: env.destinatario || '',
           direccion: env.direccion || '',
@@ -6536,19 +6993,19 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
           provincia: env.provincia || '',
           tn: env.tn || '',
           tt: env.tt || '',
-          es_pdf: String(env.archivo || '').toLowerCase().endsWith('.pdf'),
+          es_pdf: esPdf,
           preview_url: previewUrl
         });
       }
 
       // 5b. También buscar archivos sueltos en 05 ENVÍOS cuyo nombre mencione al cliente
       try {
-        if (fs.existsSync(ENVIOS_DRIVE_DIR) && nombresRefArr.length > 0) {
+        if (fs.existsSync(ENVIOS_DRIVE_DIR) && (nombresRefArr.length > 0 || normNombreEnvio)) {
           const entries = fs.readdirSync(ENVIOS_DRIVE_DIR, { withFileTypes: true });
           const scanFile = (campHint, relPath, fileName) => {
             const ext = path.extname(fileName).toLowerCase();
             if (!['.pdf', '.jpg', '.jpeg', '.png', '.webp'].includes(ext)) return;
-            if (!matchNombreCliente(fileName)) return;
+            if (!matchEnvioCliente(fileName)) return;
             const campMatch = fileName.match(/(?:^|[^0-9])C?(\d{4})(?:[^0-9]|$)/i);
             const camp = normalizarCampanaEntrega(campHint || (campMatch ? campMatch[1] : '')) || 'S/C';
             const dedupKey = `${camp}|${fileName.toLowerCase()}`;
@@ -6772,6 +7229,19 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         console.warn('Aviso leyendo pedidos.cambios para historial:', cambErr.message);
       }
 
+      // 9. Reglas activas de cantidades_ud_50 para calcular unidades al 50% correspondientes por campaña
+      let reglasUd50 = [];
+      try {
+        const resReglasUd50 = await db.query(
+          `SELECT id, campana_inicio, para_una_ud_50, para_dos_ud_50, para_tres_ud_50, rango_ud_50, estado
+           FROM pedidos.cantidades_ud_50
+           WHERE estado = 'activo'`
+        );
+        reglasUd50 = resReglasUd50.rows || [];
+      } catch (regErr) {
+        console.warn('Aviso leyendo pedidos.cantidades_ud_50 para historial:', regErr.message);
+      }
+
       // Ordenar campañas: más reciente primero (YY, NN descendente; 'S/C' al final)
       const campanas = [...campanasMap.values()].map(c => {
         const ud_pedidas = c.pedidos.reduce((s, p) => s + (p.ud_pedidas || 0), 0);
@@ -6780,6 +7250,8 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
         const total_comprobantes = Math.round(c.comprobantes.reduce((s, x) => s + (x.importe || 0), 0) * 100) / 100;
         const ud50_total = Math.round((c.unidades_50 || []).reduce((s, x) => s + (x.total_50 || 0), 0) * 100) / 100;
         const ud50_unidades = (c.unidades_50 || []).reduce((s, x) => s + (x.unidades || 0), 0);
+        const baseUd = obtenerUnidadesBaseCampana(c);
+        const calcUd50 = calcularUd50Correspondientes(baseUd.unidades, c.campana, reglasUd50);
         return {
           ...c,
           resumen: {
@@ -6791,7 +7263,11 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
             envios_count: c.envios.length,
             facturas_count: c.facturas.length,
             ud50_total,
-            ud50_unidades
+            ud50_unidades,
+            ud_base_ud50: baseUd.unidades,
+            ud_base_ud50_fuente: baseUd.fuente,
+            ud50_corresponden: calcUd50.corresponden,
+            ud50_regla: calcUd50.regla
           }
         };
       });
@@ -6816,24 +7292,59 @@ async function handleApiRequest(req, res, pathname, parsedUrl) {
       };
 
       const liderActual = (campanas.find(c => c.lider) || {}).lider || '';
+      const localidadFinal = (datosEnvioPref && datosEnvioPref.localidad) || '';
+      const provinciaFactura = (() => {
+        for (const c of campanas) {
+          const f = (c.facturas || []).find(x => x && x.provincia);
+          if (f) return f.provincia;
+        }
+        return '';
+      })();
+      const provinciaFinal = (datosEnvioPref && datosEnvioPref.provincia) || provinciaFactura || '';
+      const esPosibleEnvio = esLocalidadFueraMdp(localidadFinal, provinciaFinal)
+        || kpis.envios_count > 0
+        || Boolean(nombreEnvioFinal);
+
+      let sugerenciasEnvio = [];
+      try {
+        let descartadosSet = null;
+        if (clienteLocal && clienteLocal.id) {
+          const rDesc = await db.query(
+            `SELECT UPPER(TRIM(destinatario)) AS destinatario
+             FROM public.clientes_envio_descartados
+             WHERE id_cliente = $1 AND estado = 'activo'`,
+            [clienteLocal.id]
+          );
+          if (rDesc.rows.length) {
+            descartadosSet = new Set(rDesc.rows.map(x => x.destinatario));
+          }
+        }
+        sugerenciasEnvio = await obtenerSugerenciasEnvio(db, nombreConsulta, '', 8, descartadosSet);
+      } catch (sugErr) {
+        console.warn('Aviso obteniendo sugerencias de envío:', sugErr.message);
+      }
 
       sendJson(200, {
         ok: true,
         cliente: {
+          id: (clienteLocal && clienteLocal.id) || null,
           nro_cliente: nroFinal,
           nombre: nombreConsulta,
+          nombre_envio: nombreEnvioFinal,
+          es_posible_envio: esPosibleEnvio,
           dni: dniFinal,
           telefono: (clienteLocal && clienteLocal.telefono) || '',
           email: '',
           direccion: '',
-          localidad: (datosEnvioPref && datosEnvioPref.localidad) || '',
-          provincia: (datosEnvioPref && datosEnvioPref.provincia) || '',
+          localidad: localidadFinal,
+          provincia: provinciaFinal,
           sucursal_envio: (datosEnvioPref && datosEnvioPref.sucursal) || '',
           fecha_nacimiento: (clienteLocal && clienteLocal.fecha_nacimiento) || null,
           campana_ingreso: '',
           lider_actual: liderActual,
           observaciones: (clienteLocal && clienteLocal.observaciones) || ''
         },
+        sugerencias_envio: sugerenciasEnvio,
         kpis,
         campanas
       });
